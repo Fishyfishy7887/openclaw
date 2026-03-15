@@ -60,6 +60,8 @@ const DEFAULT_ELEVENLABS_VOICE_ID = "pMsXgVXv3BLzUgSXRplE";
 const DEFAULT_ELEVENLABS_MODEL_ID = "eleven_multilingual_v2";
 const DEFAULT_EDGE_VOICE = "en-US-MichelleNeural";
 const DEFAULT_EDGE_LANG = "en-US";
+const DEFAULT_EDGE_CHINESE_VOICE = "zh-CN-XiaoxiaoNeural";
+const DEFAULT_EDGE_CHINESE_LANG = "zh-CN";
 const DEFAULT_EDGE_OUTPUT_FORMAT = "audio-24khz-48kbitrate-mono-mp3";
 
 const DEFAULT_ELEVENLABS_VOICE_SETTINGS = {
@@ -533,6 +535,28 @@ function resolveChannelId(channel: string | undefined): ChannelId | null {
 
 function resolveEdgeOutputFormat(config: ResolvedTtsConfig): string {
   return config.edge.outputFormat;
+}
+
+function containsChineseCharacters(text: string): boolean {
+  return /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/u.test(text);
+}
+
+function usesChineseEdgeVoice(config: ResolvedTtsConfig["edge"]): boolean {
+  return config.lang.toLowerCase().startsWith("zh") || config.voice.toLowerCase().startsWith("zh-");
+}
+
+function resolveEdgeVoiceConfigForText(
+  text: string,
+  config: ResolvedTtsConfig["edge"],
+): ResolvedTtsConfig["edge"] {
+  if (!containsChineseCharacters(text) || usesChineseEdgeVoice(config)) {
+    return config;
+  }
+  return {
+    ...config,
+    voice: DEFAULT_EDGE_CHINESE_VOICE,
+    lang: DEFAULT_EDGE_CHINESE_LANG,
+  };
 }
 
 export function resolveTtsApiKey(

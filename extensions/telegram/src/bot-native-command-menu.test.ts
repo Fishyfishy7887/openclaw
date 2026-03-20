@@ -286,6 +286,7 @@ describe("bot-native-command-menu", () => {
     const rateLimitError = Object.assign(new Error("429: Too Many Requests: retry after 5"), {
       error_code: 429,
       description: "Too Many Requests: retry after 5",
+      parameters: { retry_after: 5 },
     });
     const setMyCommands = vi
       .fn()
@@ -321,10 +322,12 @@ describe("bot-native-command-menu", () => {
     const rateLimitError = Object.assign(new Error("429: Too Many Requests: retry after 2"), {
       error_code: 429,
       description: "Too Many Requests: retry after 2",
+      parameters: { retry_after: 2 },
     });
     const setMyCommands = vi.fn().mockRejectedValue(rateLimitError);
     const runtimeLog = vi.fn();
     const runtimeError = vi.fn();
+    const accountId = `test-ratelimit-exhaust-${Date.now()}`;
 
     syncMenuCommandsWithMocks({
       deleteMyCommands,
@@ -332,7 +335,7 @@ describe("bot-native-command-menu", () => {
       runtimeLog,
       runtimeError,
       commandsToRegister: [{ command: "help", description: "Help" }],
-      accountId: `test-ratelimit-exhaust-${Date.now()}`,
+      accountId,
       botIdentity: "bot-exhaust",
     });
 
@@ -346,5 +349,46 @@ describe("bot-native-command-menu", () => {
     expect(runtimeError).toHaveBeenCalledWith(
       expect.stringContaining("rate-limited after 3 retries"),
     );
+
+    syncMenuCommandsWithMocks({
+      deleteMyCommands,
+      setMyCommands,
+      runtimeLog,
+      runtimeError,
+      commandsToRegister: [{ command: "help", description: "Help" }],
+      accountId,
+      botIdentity: "bot-exhaust",
+    });
+
+    expect(setMyCommands).toHaveBeenCalledTimes(4);
+  });
+
+  it("caps the retry_after delay before scheduling the next retry", async () => {
+    vi.useFakeTimers();
+    const deleteMyCommands = vi.fn(async () => undefined);
+    const rateLimitError = Object.assign(new Error("429: Too Many Requests: retry after 600"), {
+      error_code: 429,
+      description: "Too Many Requests: retry after 600",
+      parameters: { retry_after: 600 },
+    });
+    const setMyCommands = vi
+      .fn()
+      .mockRejectedValueOnce(rateLimitError)
+      .mockResolvedValue(undefined);
+
+    syncMenuCommandsWithMocks({
+      deleteMyCommands,
+      setMyCommands,
+      commandsToRegister: [{ command: "help", description: "Help" }],
+      accountId: `test-ratelimit-cap-${Date.now()}`,
+      botIdentity: "bot-cap",
+    });
+
+    await vi.advanceTimersByTimeAsync(59_000);
+    expect(setMyCommands).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.waitFor(() => expect(setMyCommands).toHaveBeenCalledTimes(2));
+    vi.useRealTimers();
   });
 });

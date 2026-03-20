@@ -16,6 +16,7 @@ export const TELEGRAM_MAX_COMMANDS = 100;
 const TELEGRAM_COMMAND_RETRY_RATIO = 0.8;
 /** Maximum number of times to retry a rate-limited command sync operation. */
 const TELEGRAM_COMMAND_SYNC_RATE_LIMIT_RETRIES = 3;
+const TELEGRAM_COMMAND_SYNC_MAX_RATE_LIMIT_DELAY_MS = 60_000;
 
 export type TelegramMenuCommand = {
   command: string;
@@ -33,8 +34,16 @@ type TelegramPluginCommandSpec = {
  */
 function extractRateLimitRetryAfterSeconds(err: unknown): number | undefined {
   if (!err || typeof err !== "object") return undefined;
-  const maybe = err as { error_code?: unknown; description?: unknown };
+  const maybe = err as {
+    error_code?: unknown;
+    description?: unknown;
+    parameters?: { retry_after?: unknown };
+  };
   if (maybe.error_code !== 429) return undefined;
+  const structured = maybe.parameters?.retry_after;
+  if (typeof structured === "number" && structured > 0) {
+    return structured;
+  }
   const desc = typeof maybe.description === "string" ? maybe.description : "";
   const match = /retry after (\d+)/i.exec(desc);
   if (match?.[1]) return parseInt(match[1], 10);
@@ -253,8 +262,9 @@ export function syncTelegramMenuCommands(params: {
           if (rateLimitRetries >= TELEGRAM_COMMAND_SYNC_RATE_LIMIT_RETRIES) {
             runtime.error?.(
               `Telegram setMyCommands rate-limited after ${rateLimitRetries} retries; giving up. ` +
-                "The command menu will be synced on the next gateway restart.",
+                "Writing the current command hash to avoid repeated retries until the menu changes.",
             );
+            await writeCachedCommandHash(accountId, botIdentity, currentHash);
             return;
           }
           rateLimitRetries++;
@@ -262,7 +272,12 @@ export function syncTelegramMenuCommands(params: {
             `Telegram setMyCommands rate-limited (retry after ${rateLimitDelaySecs}s); ` +
               `will retry in ${rateLimitDelaySecs}s (attempt ${rateLimitRetries}/${TELEGRAM_COMMAND_SYNC_RATE_LIMIT_RETRIES}).`,
           );
-          await new Promise<void>((resolve) => setTimeout(resolve, rateLimitDelaySecs * 1000));
+          await new Promise<void>((resolve) =>
+            setTimeout(
+              resolve,
+              Math.min(rateLimitDelaySecs * 1000, TELEGRAM_COMMAND_SYNC_MAX_RATE_LIMIT_DELAY_MS),
+            ),
+          );
           continue;
         }
 

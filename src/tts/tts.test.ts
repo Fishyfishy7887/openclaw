@@ -732,7 +732,7 @@ describe("tts", () => {
         });
 
         expect(result.success).toBe(true);
-        expect(result.provider).toBe("edge");
+        expect(result.provider).toBe("microsoft");
         expect(edgeSpy).toHaveBeenCalledTimes(1);
         expect(edgeSpy.mock.calls[0]?.[0].config.voice).toBe("zh-CN-XiaoxiaoNeural");
         expect(edgeSpy.mock.calls[0]?.[0].config.lang).toBe("zh-CN");
@@ -761,6 +761,40 @@ describe("tts", () => {
         expect(edgeSpy).toHaveBeenCalledTimes(1);
         expect(edgeSpy.mock.calls[0]?.[0].config.voice).toBe("en-US-MichelleNeural");
         expect(edgeSpy.mock.calls[0]?.[0].config.lang).toBe("en-US");
+      } finally {
+        edgeSpy.mockRestore();
+      }
+    });
+
+    it("keeps the configured Chinese Edge voice when one is already set", async () => {
+      const chineseCfg: OpenClawConfig = {
+        ...baseCfg,
+        messages: {
+          tts: {
+            provider: "edge",
+            edge: { voice: "zh-TW-HsiaoChenNeural", lang: "zh-TW" },
+          },
+        },
+      };
+      const edgeSpy = vi
+        .spyOn(ttsCore, "edgeTTS")
+        .mockImplementation(async ({ outputPath, config }) => {
+          mkdirSync(path.dirname(outputPath), { recursive: true });
+          writeFileSync(outputPath, Buffer.from(config.voice));
+        });
+
+      try {
+        const result = await tts.textToSpeech({
+          text: "你好，這是一個繁體中文測試。",
+          cfg: chineseCfg,
+          channel: "telegram",
+          prefsPath: `/tmp/tts-edge-chinese-existing-${Date.now()}.json`,
+        });
+
+        expect(result.success).toBe(true);
+        expect(edgeSpy).toHaveBeenCalledTimes(1);
+        expect(edgeSpy.mock.calls[0]?.[0].config.voice).toBe("zh-TW-HsiaoChenNeural");
+        expect(edgeSpy.mock.calls[0]?.[0].config.lang).toBe("zh-TW");
       } finally {
         edgeSpy.mockRestore();
       }

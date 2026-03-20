@@ -468,7 +468,7 @@ export default definePluginEntry({
             // for correct UX.  Truncating IDs (as in prior code) forced users
             // to re-query just to get a full ID, which was the real bug.
             const list = results
-              .map((r) => `- [${r.entry.id}] ${r.entry.text.slice(0, 60)}...`)
+              .map((r) => `- [${r.entry.id}] ${r.entry.text.slice(0, 60).replace(/`/g, "'")}...`)
               .join("\n");
 
             // Strip vector data for serialization

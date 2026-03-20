@@ -676,6 +676,11 @@ export async function recoverCompletedSubagentRunFromTranscript(
       runId,
       childSessionKey: entry.childSessionKey,
     });
+    // onComplete (onCompleteReplay) announces to the requester that the run
+    // has finished.  Actual success/failure is determined by the content of
+    // the replayed assistant turn in the transcript — not by this notification
+    // call.  The recovery mechanism is best-effort: if onComplete throws, the
+    // run falls back to orphan handling (see the catch branch below).
     await onComplete(runId, endedAt);
   } catch (err) {
     defaultRuntime.log(

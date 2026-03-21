@@ -39,6 +39,19 @@ describe("resolveSlackChannelConfig", () => {
     expect(result!.replyToMode).toBe("off");
   });
 
+  it("falls back to wildcard replyToMode when exact channel entry omits it", () => {
+    const result = resolveSlackChannelConfig({
+      channelId: "C0ABC12345",
+      channels: {
+        C0ABC12345: { allow: true },
+        "*": { allow: true, replyToMode: "first" },
+      },
+      defaultRequireMention: false,
+    });
+    expect(result).not.toBeNull();
+    expect(result!.replyToMode).toBe("first");
+  });
+
   it("returns undefined replyToMode when not configured", () => {
     const result = resolveSlackChannelConfig({
       channelId: "C0ABC12345",

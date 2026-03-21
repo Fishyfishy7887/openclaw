@@ -374,6 +374,8 @@ export type ChannelThreadingContext = {
   MessageThreadId?: string | number;
   /** Platform-native channel/conversation id (e.g. Slack DM channel "D…" id). */
   NativeChannelId?: string;
+  /** Pre-resolved replyToMode (e.g. per-channel override); avoids re-resolving from account config. */
+  ReplyToMode?: "off" | "first" | "all";
 };
 
 export type ChannelThreadingToolContext = {

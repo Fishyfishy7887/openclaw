@@ -107,7 +107,6 @@ export function createMSTeamsReplyDispatcher(params: {
       feedbackLoopEnabled,
       onError: (err) => {
         params.log.debug?.(`stream error: ${err instanceof Error ? err.message : String(err)}`);
-
       },
     });
   }

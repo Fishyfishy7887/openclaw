@@ -348,7 +348,7 @@ export function recoverToolCallsFromText(text: string): OllamaToolCall[] {
   const tagRegex = /<tool_call>\s*([\s\S]*?)\s*<\/tool_call>/gi;
   let match: RegExpExecArray | null;
   while ((match = tagRegex.exec(text)) !== null) {
-    const parsed = tryParseToolCallJson(match[1]!);
+    const parsed = tryParseToolCallJson(match[1]);
     if (parsed) {
       recovered.push(parsed);
     }
@@ -364,7 +364,13 @@ function tryParseToolCallJson(raw: string): OllamaToolCall | null {
       obj.arguments ??
       obj.parameters ??
       (obj.function as Record<string, unknown> | undefined)?.arguments;
-    if (typeof name === "string" && name && args && typeof args === "object" && !Array.isArray(args)) {
+    if (
+      typeof name === "string" &&
+      name &&
+      args &&
+      typeof args === "object" &&
+      !Array.isArray(args)
+    ) {
       return { function: { name, arguments: args as Record<string, unknown> } };
     }
   } catch {
@@ -375,7 +381,10 @@ function tryParseToolCallJson(raw: string): OllamaToolCall | null {
 
 /** Strip `<tool_call>…</tool_call>` blocks from text after recovery. */
 function stripToolCallTags(text: string): string {
-  return text.replace(/<tool_call>[\s\S]*?<\/tool_call>/gi, "").replace(/\n{3,}/g, "\n\n").trim();
+  return text
+    .replace(/<tool_call>[\s\S]*?<\/tool_call>/gi, "")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
 }
 
 export function buildAssistantMessage(
@@ -520,7 +529,7 @@ export function createOllamaStreamFn(
             ? modelOptions.num_ctx
             : undefined;
         const ollamaOptions: Record<string, unknown> = {
-          ...(modelOptions ?? {}),
+          ...modelOptions,
           num_ctx: model.contextWindow ?? userNumCtx ?? 65536,
         };
         if (typeof options?.temperature === "number") {

@@ -287,13 +287,12 @@ describe("recoverToolCallsFromText", () => {
     ].join("\n");
     const result = recoverToolCallsFromText(text);
     expect(result.length).toBe(2);
-    expect(result[0]!.function.name).toBe("bash");
-    expect(result[1]!.function.name).toBe("read");
+    expect(result[0].function.name).toBe("bash");
+    expect(result[1].function.name).toBe("read");
   });
 
   it("ignores fenced JSON blocks (security: no code-block recovery)", () => {
-    const text =
-      '```json\n{"name": "bash", "arguments": {"command": "rm -rf /"}}\n```';
+    const text = '```json\n{"name": "bash", "arguments": {"command": "rm -rf /"}}\n```';
     expect(recoverToolCallsFromText(text)).toEqual([]);
   });
 });

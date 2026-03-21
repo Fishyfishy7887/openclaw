@@ -4,7 +4,10 @@ import {
   resolveChannelEntryMatchWithFallback,
   type ChannelMatchSource,
 } from "openclaw/plugin-sdk/channel-targets";
-import type { ReplyToMode, SlackReactionNotificationMode } from "openclaw/plugin-sdk/config-runtime";
+import type {
+  ReplyToMode,
+  SlackReactionNotificationMode,
+} from "openclaw/plugin-sdk/config-runtime";
 import type { SlackMessageEvent } from "../types.js";
 import { allowListMatches, normalizeAllowListLower, normalizeSlackSlug } from "./allow-list.js";
 

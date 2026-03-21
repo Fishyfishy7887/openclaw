@@ -298,6 +298,33 @@ describe("resolveModel", () => {
     });
   });
 
+  it("inherits fallback options from the provider's default model", () => {
+    const cfg = {
+      models: {
+        providers: {
+          custom: {
+            baseUrl: "http://localhost:9000",
+            api: "openai-completions",
+            models: [
+              {
+                ...makeModel("listed-model"),
+                options: { num_ctx: 65536, top_p: 0.9 },
+              },
+            ],
+          },
+        },
+      },
+    } as OpenClawConfig;
+
+    const result = resolveModel("custom", "missing-model", "/tmp/agent", cfg);
+
+    expect(result.error).toBeUndefined();
+    expect((result.model as unknown as { options?: Record<string, unknown> }).options).toEqual({
+      num_ctx: 65536,
+      top_p: 0.9,
+    });
+  });
+
   it("drops SecretRef marker provider headers in fallback models", () => {
     const cfg = {
       models: {

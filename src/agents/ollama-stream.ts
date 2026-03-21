@@ -71,6 +71,11 @@ interface OllamaToolCall {
 }
 
 const MAX_SAFE_INTEGER_ABS_STR = String(Number.MAX_SAFE_INTEGER);
+const TOOL_CALL_OPEN_TAG = "<tool_call>";
+const TOOL_CALL_CLOSE_TAG = "</tool_call>";
+
+type TextRange = { start: number; end: number };
+type RecoveredToolCallMatch = TextRange & { toolCall: OllamaToolCall };
 
 function isAsciiDigit(ch: string | undefined): boolean {
   return ch !== undefined && ch >= "0" && ch <= "9";
@@ -341,37 +346,143 @@ function extractOllamaTools(tools: Tool[] | undefined): OllamaTool[] {
  * Some smaller local models (e.g. Qwen3.5-9B) understand tool definitions but
  * emit the call as text instead of a proper `tool_calls` array.  We only match
  * the explicit `<tool_call>` tag pattern to minimise false-positive risk;
- * generic fenced JSON blocks are intentionally ignored.
+ * generic fenced code blocks are intentionally ignored.
  */
 export function recoverToolCallsFromText(text: string): OllamaToolCall[] {
-  const recovered: OllamaToolCall[] = [];
-  const tagRegex = /<tool_call>\s*([\s\S]*?)\s*<\/tool_call>/gi;
-  let match: RegExpExecArray | null;
-  while ((match = tagRegex.exec(text)) !== null) {
-    const parsed = tryParseToolCallJson(match[1]);
+  return recoverToolCallMatchesFromText(text).map((match) => match.toolCall);
+}
+
+function recoverToolCallMatchesFromText(text: string): RecoveredToolCallMatch[] {
+  const recovered: RecoveredToolCallMatch[] = [];
+  const fencedRanges = findMarkdownFenceRanges(text);
+  let fencedRangeIndex = 0;
+  let searchStart = 0;
+
+  while (searchStart < text.length) {
+    while (
+      fencedRangeIndex < fencedRanges.length &&
+      searchStart >= fencedRanges[fencedRangeIndex]!.end
+    ) {
+      fencedRangeIndex += 1;
+    }
+    if (
+      fencedRangeIndex < fencedRanges.length &&
+      searchStart >= fencedRanges[fencedRangeIndex]!.start
+    ) {
+      searchStart = fencedRanges[fencedRangeIndex]!.end;
+      continue;
+    }
+
+    const openIndex = text.indexOf(TOOL_CALL_OPEN_TAG, searchStart);
+    if (openIndex === -1) {
+      break;
+    }
+
+    while (
+      fencedRangeIndex < fencedRanges.length &&
+      openIndex >= fencedRanges[fencedRangeIndex]!.end
+    ) {
+      fencedRangeIndex += 1;
+    }
+    if (
+      fencedRangeIndex < fencedRanges.length &&
+      openIndex >= fencedRanges[fencedRangeIndex]!.start
+    ) {
+      searchStart = fencedRanges[fencedRangeIndex]!.end;
+      continue;
+    }
+
+    const payloadStart = openIndex + TOOL_CALL_OPEN_TAG.length;
+    const closeIndex = findToolCallCloseTag(text, payloadStart);
+    if (closeIndex === -1) {
+      searchStart = payloadStart;
+      continue;
+    }
+
+    const parsed = tryParseToolCallJson(text.slice(payloadStart, closeIndex));
     if (parsed) {
-      recovered.push(parsed);
+      recovered.push({
+        start: openIndex,
+        end: closeIndex + TOOL_CALL_CLOSE_TAG.length,
+        toolCall: parsed,
+      });
+    }
+
+    searchStart = closeIndex + TOOL_CALL_CLOSE_TAG.length;
+  }
+
+  return recovered;
+}
+
+function findMarkdownFenceRanges(text: string): TextRange[] {
+  const ranges: TextRange[] = [];
+  let cursor = 0;
+
+  while (cursor < text.length) {
+    const backtickStart = text.indexOf("```", cursor);
+    const tildeStart = text.indexOf("~~~", cursor);
+    const candidates = [backtickStart, tildeStart].filter((index) => index !== -1);
+    if (candidates.length === 0) {
+      break;
+    }
+
+    const start = Math.min(...candidates);
+    const fence = text.startsWith("~~~", start) ? "~~~" : "```";
+    const endFence = text.indexOf(fence, start + fence.length);
+    const end = endFence === -1 ? text.length : endFence + fence.length;
+    ranges.push({ start, end });
+    cursor = end;
+  }
+
+  return ranges;
+}
+
+function findToolCallCloseTag(text: string, start: number): number {
+  let inString = false;
+  let escaped = false;
+
+  for (let idx = start; idx < text.length; idx += 1) {
+    const ch = text[idx] ?? "";
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+
+    if (ch === '"') {
+      inString = true;
+      continue;
+    }
+
+    if (text.startsWith(TOOL_CALL_CLOSE_TAG, idx)) {
+      return idx;
     }
   }
-  return recovered;
+
+  return -1;
 }
 
 function tryParseToolCallJson(raw: string): OllamaToolCall | null {
   try {
-    const obj = parseJsonPreservingUnsafeIntegers(raw.trim()) as Record<string, unknown>;
+    const parsed = parseJsonPreservingUnsafeIntegers(raw.trim());
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return null;
+    }
+
+    const obj = parsed as Record<string, unknown>;
     const name = obj.name ?? (obj.function as Record<string, unknown> | undefined)?.name;
     const args =
       obj.arguments ??
       obj.parameters ??
       (obj.function as Record<string, unknown> | undefined)?.arguments;
-    if (
-      typeof name === "string" &&
-      name &&
-      args &&
-      typeof args === "object" &&
-      !Array.isArray(args)
-    ) {
-      return { function: { name, arguments: args as Record<string, unknown> } };
+    const normalizedArgs = normalizeRecoveredToolArguments(args);
+    if (typeof name === "string" && name && normalizedArgs) {
+      return { function: { name, arguments: normalizedArgs } };
     }
   } catch {
     // Not valid JSON – skip.
@@ -380,11 +491,41 @@ function tryParseToolCallJson(raw: string): OllamaToolCall | null {
 }
 
 /** Strip `<tool_call>…</tool_call>` blocks from text after recovery. */
-function stripToolCallTags(text: string): string {
-  return text
-    .replace(/<tool_call>[\s\S]*?<\/tool_call>/gi, "")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
+function normalizeRecoveredToolArguments(args: unknown): Record<string, unknown> | null {
+  if (typeof args === "string") {
+    try {
+      const parsed = parseJsonPreservingUnsafeIntegers(args.trim());
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>;
+      }
+    } catch {
+      return null;
+    }
+    return null;
+  }
+
+  if (args && typeof args === "object" && !Array.isArray(args)) {
+    return args as Record<string, unknown>;
+  }
+
+  return null;
+}
+
+/** Strip recovered `<tool_call>...</tool_call>` blocks from text after recovery. */
+function stripRecoveredToolCallRanges(
+  text: string,
+  recoveredMatches: RecoveredToolCallMatch[],
+): string {
+  let visibleText = "";
+  let cursor = 0;
+
+  for (const match of recoveredMatches) {
+    visibleText += text.slice(cursor, match.start);
+    cursor = match.end;
+  }
+  visibleText += text.slice(cursor);
+
+  return visibleText.replace(/\n{3,}/g, "\n\n").trim();
 }
 
 export function buildAssistantMessage(
@@ -404,21 +545,24 @@ export function buildAssistantMessage(
   // produced no native tool_calls.  Only the explicit XML-tag pattern is
   // matched to reduce false-positive risk (see security review).
   if ((!toolCalls || toolCalls.length === 0) && text) {
-    const recovered = recoverToolCallsFromText(text);
-    if (recovered.length > 0) {
-      toolCalls = recovered;
+    const recoveredMatches = recoverToolCallMatchesFromText(text);
+    if (recoveredMatches.length > 0) {
+      toolCalls = recoveredMatches.map((match) => match.toolCall);
       didRecover = true;
       log.info(
-        `Recovered ${recovered.length} tool call(s) from text output for model ${modelInfo.id}`,
+        `Recovered ${recoveredMatches.length} tool call(s) from text output for model ${modelInfo.id}`,
       );
+      const visibleText = stripRecoveredToolCallRanges(text, recoveredMatches);
+      if (visibleText) {
+        content.push({ type: "text", text: visibleText });
+      }
     }
   }
 
-  // When tool calls were recovered from text, strip the raw markup so it
+  // When tool calls were recovered from text, strip the recovered markup so it
   // does not pollute conversation history on subsequent turns.
-  const visibleText = didRecover ? stripToolCallTags(text) : text;
-  if (visibleText) {
-    content.push({ type: "text", text: visibleText });
+  if (!didRecover && text) {
+    content.push({ type: "text", text });
   }
 
   if (toolCalls && toolCalls.length > 0) {

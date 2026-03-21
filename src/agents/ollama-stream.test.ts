@@ -249,6 +249,53 @@ describe("buildAssistantMessage", () => {
     expect(result.stopReason).toBe("stop");
     expect(result.content.filter((c) => c.type === "toolCall").length).toBe(0);
   });
+
+  it("preserves fenced examples while stripping only recovered tool-call ranges", () => {
+    const response = {
+      model: "qwen3.5:9b",
+      created_at: "2026-01-01T00:00:00Z",
+      message: {
+        role: "assistant" as const,
+        content: [
+          "Here is the tool-call format:",
+          "```xml",
+          '<tool_call>{"name":"bash","arguments":{"command":"pwd"}}</tool_call>',
+          "```",
+          "Running it now.",
+          '<tool_call>{"name":"write_file","arguments":{"path":"/tmp/note.md","content":"hello"}}</tool_call>',
+          "Done.",
+        ].join("\n"),
+      },
+      done: true,
+    };
+
+    const result = buildAssistantMessage(response, {
+      api: "ollama",
+      provider: "ollama",
+      id: "qwen3.5:9b",
+    });
+
+    expect(result.stopReason).toBe("toolUse");
+    expect(result.content).toContainEqual({
+      type: "text",
+      text: [
+        "Here is the tool-call format:",
+        "```xml",
+        '<tool_call>{"name":"bash","arguments":{"command":"pwd"}}</tool_call>',
+        "```",
+        "Running it now.",
+        "",
+        "Done.",
+      ].join("\n"),
+    });
+    expect(result.content).toContainEqual(
+      expect.objectContaining({
+        type: "toolCall",
+        name: "write_file",
+        arguments: { path: "/tmp/note.md", content: "hello" },
+      }),
+    );
+  });
 });
 
 describe("recoverToolCallsFromText", () => {
@@ -294,6 +341,33 @@ describe("recoverToolCallsFromText", () => {
   it("ignores fenced JSON blocks (security: no code-block recovery)", () => {
     const text = '```json\n{"name": "bash", "arguments": {"command": "rm -rf /"}}\n```';
     expect(recoverToolCallsFromText(text)).toEqual([]);
+  });
+
+  it("ignores fenced XML tool-call examples", () => {
+    const text =
+      '```xml\n<tool_call>{"name": "bash", "arguments": {"command": "pwd"}}</tool_call>\n```';
+    expect(recoverToolCallsFromText(text)).toEqual([]);
+  });
+
+  it("parses stringified arguments in recovered tool calls", () => {
+    const text =
+      '<tool_call>{"function":{"name":"bash","arguments":"{\\"command\\":\\"pwd\\"}"}}</tool_call>';
+    expect(recoverToolCallsFromText(text)).toEqual([
+      { function: { name: "bash", arguments: { command: "pwd" } } },
+    ]);
+  });
+
+  it("does not stop on closing-tag text inside JSON string values", () => {
+    const text =
+      '<tool_call>{"name":"write_file","arguments":{"path":"/tmp/note.md","content":"literal </tool_call> tag"}}</tool_call>';
+    expect(recoverToolCallsFromText(text)).toEqual([
+      {
+        function: {
+          name: "write_file",
+          arguments: { path: "/tmp/note.md", content: "literal </tool_call> tag" },
+        },
+      },
+    ]);
   });
 });
 

@@ -277,6 +277,7 @@ export function resolveModelWithRegistry(params: {
   }
 
   const configuredModel = providerConfig?.models?.find((candidate) => candidate.id === modelId);
+  const fallbackModelOptions = configuredModel?.options ?? providerConfig?.models?.[0]?.options;
   const providerHeaders = sanitizeModelHeaders(providerConfig?.headers, {
     stripSecretRefMarkers: true,
   });
@@ -307,7 +308,7 @@ export function resolveModelWithRegistry(params: {
           DEFAULT_CONTEXT_TOKENS,
         headers:
           providerHeaders || modelHeaders ? { ...providerHeaders, ...modelHeaders } : undefined,
-        ...(configuredModel?.options != null ? { options: configuredModel.options } : {}),
+        ...(fallbackModelOptions != null ? { options: fallbackModelOptions } : {}),
       } as Model<Api>,
     });
   }

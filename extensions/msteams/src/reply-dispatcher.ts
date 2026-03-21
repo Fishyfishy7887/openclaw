@@ -23,6 +23,7 @@ import type { MSTeamsMonitorLogger } from "./monitor-types.js";
 import { withRevokedProxyFallback } from "./revoked-context.js";
 import { getMSTeamsRuntime } from "./runtime.js";
 import type { MSTeamsTurnContext } from "./sdk-types.js";
+import { TeamsHttpStream } from "./streaming-message.js";
 
 export function createMSTeamsReplyDispatcher(params: {
   cfg: OpenClawConfig;
@@ -90,70 +91,121 @@ export function createMSTeamsReplyDispatcher(params: {
     },
   });
   const chunkMode = core.channel.text.resolveChunkMode(params.cfg, "msteams");
+  const feedbackLoopEnabled = params.cfg.channels?.msteams?.feedbackEnabled !== false;
 
-  const { dispatcher, replyOptions, markDispatchIdle } =
-    core.channel.reply.createReplyDispatcherWithTyping({
-      ...replyPipeline,
-      humanDelay: core.channel.reply.resolveHumanDelayConfig(params.cfg, params.agentId),
-      typingCallbacks,
-      deliver: async (payload) => {
-        const tableMode = core.channel.text.resolveMarkdownTableMode({
-          cfg: params.cfg,
-          channel: "msteams",
-        });
-        const messages = renderReplyPayloadsToMessages([payload], {
-          textChunkLimit: params.textLimit,
-          chunkText: true,
-          mediaMode: "split",
-          tableMode,
-          chunkMode,
-        });
-        const mediaMaxBytes = resolveChannelMediaMaxBytes({
-          cfg: params.cfg,
-          resolveChannelLimitMb: ({ cfg }) => cfg.channels?.msteams?.mediaMaxMb,
-        });
-        const ids = await sendMSTeamsMessages({
-          replyStyle: params.replyStyle,
-          adapter: params.adapter,
-          appId: params.appId,
-          conversationRef: params.conversationRef,
-          context: params.context,
-          messages,
-          // Enable default retry/backoff for throttling/transient failures.
-          retry: {},
-          onRetry: (event) => {
-            params.log.debug?.("retrying send", {
-              replyStyle: params.replyStyle,
-              ...event,
-            });
-          },
-          tokenProvider: params.tokenProvider,
-          sharePointSiteId: params.sharePointSiteId,
-          mediaMaxBytes,
-        });
-        if (ids.length > 0) {
-          params.onSentMessageIds?.(ids);
-        }
-      },
-      onError: (err, info) => {
-        const errMsg = formatUnknownError(err);
-        const classification = classifyMSTeamsSendError(err);
-        const hint = formatMSTeamsSendErrorHint(classification);
-        params.runtime.error?.(
-          `msteams ${info.kind} reply failed: ${errMsg}${hint ? ` (${hint})` : ""}`,
-        );
-        params.log.error("reply failed", {
-          kind: info.kind,
-          error: errMsg,
-          classification,
-          hint,
-        });
+  // Streaming for personal (1:1) chats using the Teams streaminfo protocol.
+  // Uses onPartialReply to feed LLM tokens into the stream in real-time,
+  // and the deliver callback handles finalization (final payload is skipped
+  // since the stream already delivered the content).
+  const conversationType = params.conversationRef.conversation?.conversationType?.toLowerCase();
+  const isPersonal = conversationType === "personal";
+
+  let stream: TeamsHttpStream | undefined;
+  if (isPersonal) {
+    stream = new TeamsHttpStream({
+      sendActivity: (activity) => params.context.sendActivity(activity),
+      feedbackLoopEnabled,
+      onError: (err) => {
+        params.log.debug?.(`stream error: ${err instanceof Error ? err.message : String(err)}`);
+
       },
     });
+  }
+
+  const {
+    dispatcher,
+    replyOptions,
+    markDispatchIdle: coreMarkDispatchIdle,
+  } = core.channel.reply.createReplyDispatcherWithTyping({
+    ...replyPipeline,
+    humanDelay: core.channel.reply.resolveHumanDelayConfig(params.cfg, params.agentId),
+    typingCallbacks,
+    deliver: async (payload) => {
+      // When streaming is active and has sent content, skip delivery —
+      // the stream's finalize() handles the final message.
+      if (stream?.hasContent && !payload.mediaUrl && !payload.mediaUrls?.length) {
+        return;
+      }
+
+      // Standard path: send as discrete messages
+      const tableMode = core.channel.text.resolveMarkdownTableMode({
+        cfg: params.cfg,
+        channel: "msteams",
+      });
+      const messages = renderReplyPayloadsToMessages([payload], {
+        textChunkLimit: params.textLimit,
+        chunkText: true,
+        mediaMode: "split",
+        tableMode,
+        chunkMode,
+      });
+      const mediaMaxBytes = resolveChannelMediaMaxBytes({
+        cfg: params.cfg,
+        resolveChannelLimitMb: ({ cfg }) => cfg.channels?.msteams?.mediaMaxMb,
+      });
+      const ids = await sendMSTeamsMessages({
+        replyStyle: params.replyStyle,
+        adapter: params.adapter,
+        appId: params.appId,
+        conversationRef: params.conversationRef,
+        context: params.context,
+        messages,
+        retry: {},
+        onRetry: (event) => {
+          params.log.debug?.("retrying send", {
+            replyStyle: params.replyStyle,
+            ...event,
+          });
+        },
+        tokenProvider: params.tokenProvider,
+        sharePointSiteId: params.sharePointSiteId,
+        mediaMaxBytes,
+        feedbackLoopEnabled,
+      });
+      if (ids.length > 0) {
+        params.onSentMessageIds?.(ids);
+      }
+    },
+    onError: (err, info) => {
+      const errMsg = formatUnknownError(err);
+      const classification = classifyMSTeamsSendError(err);
+      const hint = formatMSTeamsSendErrorHint(classification);
+      params.runtime.error?.(
+        `msteams ${info.kind} reply failed: ${errMsg}${hint ? ` (${hint})` : ""}`,
+      );
+      params.log.error("reply failed", {
+        kind: info.kind,
+        error: errMsg,
+        classification,
+        hint,
+      });
+    },
+  });
+
+  // Wrap markDispatchIdle to finalize the stream
+  const markDispatchIdle = () => {
+    coreMarkDispatchIdle();
+    if (stream) {
+      stream.finalize().catch((err) => {
+        params.log.debug?.("stream finalize failed", { error: String(err) });
+      });
+    }
+  };
+
+  // Build reply options with onPartialReply for streaming
+  const streamingReplyOptions = stream
+    ? {
+        onPartialReply: (payload: { text?: string }) => {
+          if (payload.text) {
+            stream!.update(payload.text);
+          }
+        },
+      }
+    : {};
 
   return {
     dispatcher,
-    replyOptions: { ...replyOptions, onModelSelected },
+    replyOptions: { ...replyOptions, ...streamingReplyOptions, onModelSelected },
     markDispatchIdle,
   };
 }

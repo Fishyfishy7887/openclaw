@@ -203,6 +203,7 @@ function registerAndResolveCommandHandlerBase(params: {
     enqueueSystemEvent: vi.fn(),
     dispatchReplyWithBufferedBlockDispatcher:
       replyMocks.dispatchReplyWithBufferedBlockDispatcher as TelegramBotDeps["dispatchReplyWithBufferedBlockDispatcher"],
+    loadWebMedia: vi.fn() as TelegramBotDeps["loadWebMedia"],
     buildModelsProviderData: vi.fn(async () => ({
       byProvider: new Map<string, Set<string>>(),
       providers: [],

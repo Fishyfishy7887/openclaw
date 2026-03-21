@@ -254,9 +254,17 @@ export function applyModelDefaults(cfg: OpenClawConfig): OpenClawConfig {
           modelMutated = true;
         }
 
+        const optionsNumCtx =
+          raw.options &&
+          typeof raw.options === "object" &&
+          typeof (raw.options as Record<string, unknown>).num_ctx === "number" &&
+          Number.isFinite((raw.options as Record<string, unknown>).num_ctx) &&
+          ((raw.options as Record<string, unknown>).num_ctx as number) > 0
+            ? ((raw.options as Record<string, unknown>).num_ctx as number)
+            : undefined;
         const contextWindow = isPositiveNumber(raw.contextWindow)
           ? raw.contextWindow
-          : DEFAULT_CONTEXT_TOKENS;
+          : optionsNumCtx ?? DEFAULT_CONTEXT_TOKENS;
         if (raw.contextWindow !== contextWindow) {
           modelMutated = true;
         }

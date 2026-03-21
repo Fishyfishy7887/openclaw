@@ -335,6 +335,49 @@ function extractOllamaTools(tools: Tool[] | undefined): OllamaTool[] {
 
 // ── Response conversion ─────────────────────────────────────────────────────
 
+/**
+ * Recover structured tool calls from `<tool_call>…</tool_call>` tags in text.
+ *
+ * Some smaller local models (e.g. Qwen3.5-9B) understand tool definitions but
+ * emit the call as text instead of a proper `tool_calls` array.  We only match
+ * the explicit `<tool_call>` tag pattern to minimise false-positive risk;
+ * generic fenced JSON blocks are intentionally ignored.
+ */
+export function recoverToolCallsFromText(text: string): OllamaToolCall[] {
+  const recovered: OllamaToolCall[] = [];
+  const tagRegex = /<tool_call>\s*([\s\S]*?)\s*<\/tool_call>/gi;
+  let match: RegExpExecArray | null;
+  while ((match = tagRegex.exec(text)) !== null) {
+    const parsed = tryParseToolCallJson(match[1]!);
+    if (parsed) {
+      recovered.push(parsed);
+    }
+  }
+  return recovered;
+}
+
+function tryParseToolCallJson(raw: string): OllamaToolCall | null {
+  try {
+    const obj = parseJsonPreservingUnsafeIntegers(raw.trim()) as Record<string, unknown>;
+    const name = obj.name ?? (obj.function as Record<string, unknown> | undefined)?.name;
+    const args =
+      obj.arguments ??
+      obj.parameters ??
+      (obj.function as Record<string, unknown> | undefined)?.arguments;
+    if (typeof name === "string" && name && args && typeof args === "object" && !Array.isArray(args)) {
+      return { function: { name, arguments: args as Record<string, unknown> } };
+    }
+  } catch {
+    // Not valid JSON – skip.
+  }
+  return null;
+}
+
+/** Strip `<tool_call>…</tool_call>` blocks from text after recovery. */
+function stripToolCallTags(text: string): string {
+  return text.replace(/<tool_call>[\s\S]*?<\/tool_call>/gi, "").replace(/\n{3,}/g, "\n\n").trim();
+}
+
 export function buildAssistantMessage(
   response: OllamaChatResponse,
   modelInfo: { api: string; provider: string; id: string },
@@ -344,11 +387,31 @@ export function buildAssistantMessage(
   // Native Ollama reasoning fields are internal model output. The reply text
   // must come from `content`; reasoning visibility is controlled elsewhere.
   const text = response.message.content || "";
-  if (text) {
-    content.push({ type: "text", text });
+
+  let toolCalls = response.message.tool_calls;
+  let didRecover = false;
+
+  // Fallback: recover tool calls from <tool_call> tags when the model
+  // produced no native tool_calls.  Only the explicit XML-tag pattern is
+  // matched to reduce false-positive risk (see security review).
+  if ((!toolCalls || toolCalls.length === 0) && text) {
+    const recovered = recoverToolCallsFromText(text);
+    if (recovered.length > 0) {
+      toolCalls = recovered;
+      didRecover = true;
+      log.info(
+        `Recovered ${recovered.length} tool call(s) from text output for model ${modelInfo.id}`,
+      );
+    }
   }
 
-  const toolCalls = response.message.tool_calls;
+  // When tool calls were recovered from text, strip the raw markup so it
+  // does not pollute conversation history on subsequent turns.
+  const visibleText = didRecover ? stripToolCallTags(text) : text;
+  if (visibleText) {
+    content.push({ type: "text", text: visibleText });
+  }
+
   if (toolCalls && toolCalls.length > 0) {
     for (const tc of toolCalls) {
       content.push({
@@ -434,6 +497,7 @@ function resolveOllamaModelHeaders(model: {
 export function createOllamaStreamFn(
   baseUrl: string,
   defaultHeaders?: Record<string, string>,
+  modelOptions?: Record<string, unknown>,
 ): StreamFn {
   const chatUrl = resolveOllamaChatUrl(baseUrl);
 
@@ -449,9 +513,16 @@ export function createOllamaStreamFn(
 
         const ollamaTools = extractOllamaTools(context.tools);
 
-        // Ollama defaults to num_ctx=4096 which is too small for large
-        // system prompts + many tool definitions. Use model's contextWindow.
-        const ollamaOptions: Record<string, unknown> = { num_ctx: model.contextWindow ?? 65536 };
+        const userNumCtx =
+          modelOptions &&
+          typeof modelOptions.num_ctx === "number" &&
+          Number.isFinite(modelOptions.num_ctx)
+            ? modelOptions.num_ctx
+            : undefined;
+        const ollamaOptions: Record<string, unknown> = {
+          ...(modelOptions ?? {}),
+          num_ctx: model.contextWindow ?? userNumCtx ?? 65536,
+        };
         if (typeof options?.temperature === "number") {
           ollamaOptions.temperature = options.temperature;
         }
@@ -561,7 +632,7 @@ export function createOllamaStreamFn(
 }
 
 export function createConfiguredOllamaStreamFn(params: {
-  model: { baseUrl?: string; headers?: unknown };
+  model: { baseUrl?: string; headers?: unknown; options?: Record<string, unknown> };
   providerBaseUrl?: string;
 }): StreamFn {
   const modelBaseUrl = typeof params.model.baseUrl === "string" ? params.model.baseUrl : undefined;
@@ -571,5 +642,6 @@ export function createConfiguredOllamaStreamFn(params: {
       providerBaseUrl: params.providerBaseUrl,
     }),
     resolveOllamaModelHeaders(params.model),
+    params.model.options,
   );
 }

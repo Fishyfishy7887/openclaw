@@ -74,8 +74,141 @@ export async function listTeamsByName(token: string, query: string): Promise<Gra
   return res.value ?? [];
 }
 
+// Cache: conversation-style team ID → Azure AD group ID (TTL-based to avoid stale entries).
+const TEAM_CACHE_TTL_MS = 30 * 60 * 1000; // 30 minutes
+const teamIdToGroupIdCache = new Map<string, { groupId: string; expiresAt: number }>();
+
+/**
+ * Resolve the Azure AD group ID from a Teams conversation-style team ID (19:xxx@thread.tacv2).
+ * Graph API endpoints need the group GUID, not the conversation ID.
+ * Paginates through all groups and caches results with a TTL.
+ */
+export async function resolveTeamGroupId(
+  token: string,
+  conversationTeamId: string,
+): Promise<string | null> {
+  const cached = teamIdToGroupIdCache.get(conversationTeamId);
+  if (cached && cached.expiresAt > Date.now()) return cached.groupId;
+
+  // Paginate through all teams and match by internalId
+  const filter = `resourceProvisioningOptions/Any(x:x eq 'Team')`;
+  let nextPath: string | null =
+    `/groups?$filter=${encodeURIComponent(filter)}&$select=id,displayName&$top=100`;
+
+  type GroupPage = GraphResponse<GraphGroup> & { "@odata.nextLink"?: string };
+
+  while (nextPath) {
+    const pagePath = nextPath;
+    const page: GroupPage = await fetchGraphJson<GroupPage>({ token, path: pagePath });
+    const groups: GraphGroup[] = page.value ?? [];
+
+    // Resolve internalId for each group in parallel (batched)
+    const results = await Promise.all(
+      groups
+        .filter((g: GraphGroup) => g.id)
+        .map(async (group: GraphGroup) => {
+          try {
+            const teamPath = `/teams/${encodeURIComponent(group.id!)}?$select=id,internalId`;
+            return await fetchGraphJson<{ id?: string; internalId?: string }>({
+              token,
+              path: teamPath,
+            });
+          } catch {
+            return null; // Skip teams we can't access
+          }
+        }),
+    );
+
+    for (const teamInfo of results) {
+      if (!teamInfo?.internalId || !teamInfo.id) continue;
+      const groupId = groups.find((g: GraphGroup) => g.id === teamInfo.id)?.id;
+      if (!groupId) continue;
+      teamIdToGroupIdCache.set(teamInfo.internalId, {
+        groupId,
+        expiresAt: Date.now() + TEAM_CACHE_TTL_MS,
+      });
+      if (teamInfo.internalId === conversationTeamId) {
+        return groupId;
+      }
+    }
+
+    // Follow pagination link — strip the Graph root since fetchGraphJson prepends it
+    const rawNext = page["@odata.nextLink"];
+    nextPath = rawNext ? rawNext.replace(/^https:\/\/graph\.microsoft\.com\/v1\.0/, "") : null;
+  }
+  return null;
+}
+
 export async function listChannelsForTeam(token: string, teamId: string): Promise<GraphChannel[]> {
   const path = `/teams/${encodeURIComponent(teamId)}/channels?$select=id,displayName`;
   const res = await fetchGraphJson<GraphResponse<GraphChannel>>({ token, path });
   return res.value ?? [];
+}
+
+export type GraphThreadMessage = {
+  id?: string;
+  from?: { user?: { displayName?: string; id?: string } };
+  body?: { content?: string; contentType?: string };
+  createdDateTime?: string;
+};
+
+/**
+ * Fetch the parent message of a channel thread.
+ */
+export async function fetchChannelMessage(params: {
+  token: string;
+  teamId: string;
+  channelId: string;
+  messageId: string;
+}): Promise<GraphThreadMessage | null> {
+  const path = `/teams/${encodeURIComponent(params.teamId)}/channels/${encodeURIComponent(params.channelId)}/messages/${encodeURIComponent(params.messageId)}`;
+  try {
+    return await fetchGraphJson<GraphThreadMessage>({ token: params.token, path });
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Fetch replies in a channel thread (up to `top` messages, default 50).
+ */
+export async function fetchThreadReplies(params: {
+  token: string;
+  teamId: string;
+  channelId: string;
+  messageId: string;
+  top?: number;
+}): Promise<GraphThreadMessage[]> {
+  const limit = params.top ?? 50;
+  const path = `/teams/${encodeURIComponent(params.teamId)}/channels/${encodeURIComponent(params.channelId)}/messages/${encodeURIComponent(params.messageId)}/replies?$top=${limit}&$orderby=${encodeURIComponent("createdDateTime asc")}`;
+  try {
+    const res = await fetchGraphJson<GraphResponse<GraphThreadMessage>>({
+      token: params.token,
+      path,
+    });
+    return res.value ?? [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Strip HTML tags from Teams message body content for thread context display.
+ * Unlike `stripMSTeamsMentionTags` (in inbound.ts) which removes @mention text entirely
+ * for bot command parsing, this preserves mention display names so thread context
+ * retains who was mentioned.
+ */
+export function stripHtmlTags(html: string): string {
+  return html
+    .replace(/<at[^>]*>(.*?)<\/at>/gi, "$1")
+    .replace(/<[^>]+>/g, "")
+    .replace(/&nbsp;/g, " ")
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&#39;/g, "'")
+    .replace(/\s+/g, " ")
+    .trim();
 }

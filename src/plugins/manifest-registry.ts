@@ -115,6 +115,8 @@ function buildCacheKey(params: {
   const bundledRoot = roots.stock ?? "";
   // The manifest registry only depends on where plugins are discovered from (workspace + load paths).
   // It does not depend on allow/deny/entries enable-state, so exclude those for higher cache hit rates.
+  // Note: plugins.installs is also excluded; the duplicate-suppression path reads it at resolve time,
+  // but the 1-second TTL keeps staleness to a narrow window that is acceptable for diagnostics.
   return `${workspaceKey}::${configExtensionsRoot}::${bundledRoot}::${JSON.stringify(loadPaths)}`;
 }
 
@@ -382,6 +384,27 @@ export function loadPluginManifestRegistry(
         const candidateReal = safeRealpathSync(candidate.rootDir, realpathCache);
         return Boolean(existingReal && candidateReal && existingReal === candidateReal);
       })();
+      // When one candidate is bundled, only warn if the non-bundled copy was
+      // explicitly configured (origin=config or has a plugins.installs record).
+      // Auto-discovered duplicates of bundled plugins are expected (e.g. channels
+      // config auto-enabling a bundled extension) and should resolve silently.
+      const isBundledDuplicate =
+        (existing.candidate.origin === "bundled") !== (candidate.origin === "bundled");
+      const isExplicitOverride =
+        isBundledDuplicate &&
+        (() => {
+          const nonBundled =
+            existing.candidate.origin === "bundled" ? candidate : existing.candidate;
+          return (
+            nonBundled.origin === "config" ||
+            matchesInstalledPluginRecord({
+              pluginId: manifest.id,
+              candidate: nonBundled,
+              config,
+              env,
+            })
+          );
+        })();
       if (samePlugin) {
         // Prefer higher-precedence origins even if candidates are passed in
         // an unexpected order (config > workspace > global > bundled).
@@ -403,26 +426,31 @@ export function loadPluginManifestRegistry(
         }
         continue;
       }
-      diagnostics.push({
-        level: "warn",
-        pluginId: manifest.id,
-        source: candidate.source,
-        message:
-          resolveDuplicatePrecedenceRank({
-            pluginId: manifest.id,
-            candidate,
-            config,
-            env,
-          }) <
-          resolveDuplicatePrecedenceRank({
-            pluginId: manifest.id,
-            candidate: existing.candidate,
-            config,
-            env,
-          })
-            ? `duplicate plugin id detected; ${existing.candidate.origin} plugin will be overridden by ${candidate.origin} plugin (${candidate.source})`
-            : `duplicate plugin id detected; ${candidate.origin} plugin will be overridden by ${existing.candidate.origin} plugin (${candidate.source})`,
-      });
+      // When one candidate is bundled and the other is auto-discovered
+      // (not explicitly configured or installed), suppress the warning.
+      // The loader resolves precedence correctly via resolveCandidateDuplicateRank.
+      if (!(isBundledDuplicate && !isExplicitOverride)) {
+        diagnostics.push({
+          level: "warn",
+          pluginId: manifest.id,
+          source: candidate.source,
+          message:
+            resolveDuplicatePrecedenceRank({
+              pluginId: manifest.id,
+              candidate,
+              config,
+              env,
+            }) <
+            resolveDuplicatePrecedenceRank({
+              pluginId: manifest.id,
+              candidate: existing.candidate,
+              config,
+              env,
+            })
+              ? `duplicate plugin id detected; ${existing.candidate.origin} plugin will be overridden by ${candidate.origin} plugin (${candidate.source})`
+              : `duplicate plugin id detected; ${candidate.origin} plugin will be overridden by ${existing.candidate.origin} plugin (${candidate.source})`,
+        });
+      }
     } else {
       seenIds.set(manifest.id, { candidate, recordIndex: records.length });
     }

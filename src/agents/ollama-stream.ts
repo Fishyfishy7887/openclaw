@@ -361,15 +361,15 @@ function recoverToolCallMatchesFromText(text: string): RecoveredToolCallMatch[] 
   while (searchStart < text.length) {
     while (
       fencedRangeIndex < fencedRanges.length &&
-      searchStart >= fencedRanges[fencedRangeIndex]!.end
+      searchStart >= fencedRanges[fencedRangeIndex].end
     ) {
       fencedRangeIndex += 1;
     }
     if (
       fencedRangeIndex < fencedRanges.length &&
-      searchStart >= fencedRanges[fencedRangeIndex]!.start
+      searchStart >= fencedRanges[fencedRangeIndex].start
     ) {
-      searchStart = fencedRanges[fencedRangeIndex]!.end;
+      searchStart = fencedRanges[fencedRangeIndex].end;
       continue;
     }
 
@@ -380,15 +380,15 @@ function recoverToolCallMatchesFromText(text: string): RecoveredToolCallMatch[] 
 
     while (
       fencedRangeIndex < fencedRanges.length &&
-      openIndex >= fencedRanges[fencedRangeIndex]!.end
+      openIndex >= fencedRanges[fencedRangeIndex].end
     ) {
       fencedRangeIndex += 1;
     }
     if (
       fencedRangeIndex < fencedRanges.length &&
-      openIndex >= fencedRanges[fencedRangeIndex]!.start
+      openIndex >= fencedRanges[fencedRangeIndex].start
     ) {
-      searchStart = fencedRanges[fencedRangeIndex]!.end;
+      searchStart = fencedRanges[fencedRangeIndex].end;
       continue;
     }
 

@@ -21,13 +21,24 @@ async function prepareRoutedCommand(params: {
   const shouldLoadPlugins =
     typeof params.loadPlugins === "function" ? params.loadPlugins(params.argv) : params.loadPlugins;
   if (shouldLoadPlugins) {
-    const { ensurePluginRegistryLoaded } = await import("./plugin-registry.js");
-    ensurePluginRegistryLoaded({
-      scope:
-        params.commandPath[0] === "status" || params.commandPath[0] === "health"
-          ? "channels"
-          : "all",
-    });
+    if (suppressDoctorStdout) {
+      const { routeLogsToStderr } = await import("../logging/console.js");
+      routeLogsToStderr();
+    }
+    try {
+      const { ensurePluginRegistryLoaded } = await import("./plugin-registry.js");
+      ensurePluginRegistryLoaded({
+        scope:
+          params.commandPath[0] === "status" || params.commandPath[0] === "health"
+            ? "channels"
+            : "all",
+      });
+    } finally {
+      if (suppressDoctorStdout) {
+        const { restoreLogsToStdout } = await import("../logging/console.js");
+        restoreLogsToStdout();
+      }
+    }
   }
 }
 

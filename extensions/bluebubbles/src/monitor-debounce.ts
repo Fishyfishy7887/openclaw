@@ -9,6 +9,11 @@ import type { OpenClawConfig } from "./runtime-api.js";
 type BlueBubblesDebounceEntry = {
   message: NormalizedWebhookMessage;
   target: WebhookTarget;
+  eventType?: string;
+  replayLifecycle?: {
+    onFlushSuccess: () => void;
+    onFlushFailure: (err: unknown) => void;
+  };
 };
 
 export type BlueBubblesDebouncer = {
@@ -107,10 +112,54 @@ function resolveBlueBubblesDebounceMs(
   return core.channel.debounce.resolveInboundDebounceMs({ cfg: config, channel: "bluebubbles" });
 }
 
+function resolveBlueBubblesFallbackChatKey(message: NormalizedWebhookMessage): string {
+  return (
+    message.chatGuid?.trim() ??
+    message.chatIdentifier?.trim() ??
+    (message.chatId ? String(message.chatId) : "dm")
+  );
+}
+
+function resolveBlueBubblesFallbackDebounceKey(
+  accountId: string,
+  message: NormalizedWebhookMessage,
+): string {
+  const timestamp =
+    typeof message.timestamp === "number" && Number.isFinite(message.timestamp)
+      ? String(message.timestamp)
+      : "";
+  return timestamp
+    ? `bluebubbles:${accountId}:${resolveBlueBubblesFallbackChatKey(message)}:${message.senderId}:ts:${timestamp}`
+    : `bluebubbles:${accountId}:${resolveBlueBubblesFallbackChatKey(message)}:${message.senderId}`;
+}
+
 export function createBlueBubblesDebounceRegistry(params: {
   processMessage: (message: NormalizedWebhookMessage, target: WebhookTarget) => Promise<void>;
 }): BlueBubblesDebounceRegistry {
   const targetDebouncers = new Map<WebhookTarget, BlueBubblesDebouncer>();
+  const hasStableUpdatedMessageIdentity = (message: NormalizedWebhookMessage): boolean =>
+    Boolean(message.messageId?.trim() || message.associatedMessageGuid?.trim());
+  const settleReplayLifecycle = (
+    entries: BlueBubblesDebounceEntry[],
+    result: "success" | "failure",
+    err?: unknown,
+  ) => {
+    for (const entry of entries) {
+      const lifecycle = entry.replayLifecycle;
+      if (!lifecycle) {
+        continue;
+      }
+      try {
+        if (result === "success") {
+          lifecycle.onFlushSuccess();
+        } else {
+          lifecycle.onFlushFailure(err);
+        }
+      } catch {
+        // Keep debounce flush resilient even if replay bookkeeping throws.
+      }
+    }
+  };
 
   return {
     getOrCreateDebouncer: (target) => {
@@ -140,15 +189,17 @@ export function createBlueBubblesDebounceRegistry(params: {
           if (messageId) {
             return `bluebubbles:${account.accountId}:msg:${messageId}`;
           }
-
-          const chatKey =
-            msg.chatGuid?.trim() ??
-            msg.chatIdentifier?.trim() ??
-            (msg.chatId ? String(msg.chatId) : "dm");
-          return `bluebubbles:${account.accountId}:${chatKey}:${msg.senderId}`;
+          return resolveBlueBubblesFallbackDebounceKey(account.accountId, msg);
         },
         shouldDebounce: (entry) => {
           const msg = entry.message;
+          if (entry.eventType === "updated-message") {
+            // Only fast-path edits when we can flush the matching identity bucket safely.
+            // GUID-less edits are better debounced so they do not flush an unrelated
+            // fallback bucket or miss the original pending bucket when BlueBubbles
+            // shifts the timestamp between webhook deliveries.
+            return !hasStableUpdatedMessageIdentity(msg);
+          }
           // Skip debouncing for from-me messages (they're just cached, not processed)
           if (msg.fromMe) {
             return false;
@@ -170,9 +221,15 @@ export function createBlueBubblesDebounceRegistry(params: {
           const flushTarget = entries[0].target;
 
           if (entries.length === 1) {
-            // Single message - process normally
-            await params.processMessage(entries[0].message, flushTarget);
-            return;
+            try {
+              // Single message - process normally
+              await params.processMessage(entries[0].message, flushTarget);
+              settleReplayLifecycle(entries, "success");
+              return;
+            } catch (err) {
+              settleReplayLifecycle(entries, "failure", err);
+              throw err;
+            }
           }
 
           // Multiple messages - combine and process
@@ -186,7 +243,13 @@ export function createBlueBubblesDebounceRegistry(params: {
             );
           }
 
-          await params.processMessage(combined, flushTarget);
+          try {
+            await params.processMessage(combined, flushTarget);
+            settleReplayLifecycle(entries, "success");
+          } catch (err) {
+            settleReplayLifecycle(entries, "failure", err);
+            throw err;
+          }
         },
         onError: (err) => {
           runtime.error?.(
@@ -196,7 +259,23 @@ export function createBlueBubblesDebounceRegistry(params: {
       });
 
       targetDebouncers.set(target, debouncer);
-      return debouncer;
+      return {
+        enqueue: async (entry) => {
+          if (
+            entry.eventType === "updated-message" &&
+            hasStableUpdatedMessageIdentity(entry.message)
+          ) {
+            const associatedMessageGuid = entry.message.associatedMessageGuid?.trim();
+            if (associatedMessageGuid) {
+              await debouncer.flushKey(
+                `bluebubbles:${account.accountId}:balloon:${associatedMessageGuid}`,
+              );
+            }
+          }
+          await debouncer.enqueue(entry);
+        },
+        flushKey: (key) => debouncer.flushKey(key),
+      };
     },
     removeDebouncer: (target) => {
       targetDebouncers.delete(target);

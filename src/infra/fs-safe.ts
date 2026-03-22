@@ -533,6 +533,10 @@ export async function appendFileWithinRoot(params: {
       }
     }
 
+    // appendFile keeps us on the append path without reopening/truncating the file,
+    // which narrows the race window versus a read-modify-write cycle. It is still
+    // not a full atomic guarantee for multi-byte records: concurrent appenders can
+    // interleave bytes across separate writes.
     if (typeof params.data === "string") {
       await target.handle.appendFile(`${prefix}${params.data}`, params.encoding ?? "utf8");
       return;

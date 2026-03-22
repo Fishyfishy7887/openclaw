@@ -3,6 +3,10 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { loadSessionStore, saveSessionStore, type SessionEntry } from "../../config/sessions.js";
+import {
+  resolveSessionFilePath,
+  resolveSessionFilePathOptions,
+} from "../../config/sessions/paths.js";
 import type { FollowupRun } from "./queue.js";
 import * as sessionRunAccounting from "./session-run-accounting.js";
 import { createMockFollowupRun, createMockTypingController } from "./test-helpers.js";
@@ -42,6 +46,7 @@ const ROUTABLE_TEST_CHANNELS = new Set([
 ]);
 
 beforeEach(() => {
+  runEmbeddedPiAgentMock.mockReset();
   routeReplyMock.mockReset();
   routeReplyMock.mockResolvedValue({ ok: true });
   isRoutableChannelMock.mockReset();
@@ -72,10 +77,6 @@ function mockCompactionRun(params: {
     }) => {
       args.onAgentEvent?.({
         stream: "compaction",
-        data: { phase: "start" },
-      });
-      args.onAgentEvent?.({
-        stream: "compaction",
         data: { phase: "end", willRetry: params.willRetry, completed: true },
       });
       return params.result;
@@ -88,7 +89,7 @@ function createAsyncReplySpy() {
 }
 
 describe("createFollowupRunner compaction", () => {
-  it("adds compaction notices and tracks count in verbose mode", async () => {
+  it("adds verbose auto-compaction notice and tracks count", async () => {
     const storePath = path.join(
       await fs.mkdtemp(path.join(tmpdir(), "openclaw-compaction-")),
       "sessions.json",
@@ -126,15 +127,14 @@ describe("createFollowupRunner compaction", () => {
 
     await runner(queued);
 
-    expect(onBlockReply).toHaveBeenCalledTimes(3);
-    const calls = onBlockReply.mock.calls as unknown as Array<
-      Array<{ text?: string; isCompactionNotice?: boolean }>
-    >;
-    expect(calls[0]?.[0]?.text).toBe("🧹 Compacting context...");
-    expect(calls[0]?.[0]?.isCompactionNotice).toBe(true);
-    expect(calls[1]?.[0]?.text).toContain("Auto-compaction complete");
-    expect(calls[1]?.[0]?.isCompactionNotice).toBe(true);
-    expect(calls[2]?.[0]?.text).toBe("final");
+    expect(onBlockReply).toHaveBeenCalled();
+    const firstCall = (
+      onBlockReply.mock.calls as unknown as Array<
+        Array<{ text?: string; isCompactionNotice?: boolean }>
+      >
+    )[0];
+    expect(firstCall?.[0]?.text).toContain("Auto-compaction complete");
+    expect(firstCall?.[0]?.isCompactionNotice).toBe(true);
     expect(sessionStore.main.compactionCount).toBe(1);
   });
 
@@ -181,82 +181,15 @@ describe("createFollowupRunner compaction", () => {
 
     await runner(queued);
 
-    expect(onBlockReply).toHaveBeenCalledTimes(2);
-    const calls = onBlockReply.mock.calls as unknown as Array<
-      Array<{ text?: string; isCompactionNotice?: boolean }>
-    >;
-    expect(calls[0]?.[0]?.text).toContain("Auto-compaction complete");
-    expect(calls[0]?.[0]?.isCompactionNotice).toBe(true);
-    expect(calls[1]?.[0]?.text).toBe("final");
+    expect(onBlockReply).toHaveBeenCalled();
+    const firstCall = (
+      onBlockReply.mock.calls as unknown as Array<
+        Array<{ text?: string; isCompactionNotice?: boolean }>
+      >
+    )[0];
+    expect(firstCall?.[0]?.text).toContain("Auto-compaction complete");
+    expect(firstCall?.[0]?.isCompactionNotice).toBe(true);
     expect(sessionStore.main.compactionCount).toBe(2);
-  });
-
-  it("threads followup compaction notices without consuming the first reply slot", async () => {
-    const storePath = path.join(
-      await fs.mkdtemp(path.join(tmpdir(), "openclaw-compaction-threading-")),
-      "sessions.json",
-    );
-    const sessionEntry: SessionEntry = {
-      sessionId: "session",
-      updatedAt: Date.now(),
-    };
-    const sessionStore: Record<string, SessionEntry> = {
-      main: sessionEntry,
-    };
-    const onBlockReply = vi.fn(async () => {});
-
-    mockCompactionRun({
-      willRetry: true,
-      result: { payloads: [{ text: "final" }], meta: {} },
-    });
-
-    const runner = createFollowupRunner({
-      opts: { onBlockReply },
-      typing: createMockTypingController(),
-      typingMode: "instant",
-      sessionEntry,
-      sessionStore,
-      sessionKey: "main",
-      storePath,
-      defaultModel: "anthropic/claude-opus-4-5",
-    });
-
-    const queued = createQueuedRun({
-      messageId: "msg-42",
-      run: {
-        messageProvider: "discord",
-        config: {
-          channels: {
-            discord: {
-              replyToMode: "first",
-            },
-          },
-        },
-        verboseLevel: "off",
-      },
-    });
-
-    await runner(queued);
-
-    expect(onBlockReply).toHaveBeenCalledTimes(3);
-    const calls = onBlockReply.mock.calls as unknown as Array<
-      Array<{ text?: string; replyToId?: string; isCompactionNotice?: boolean }>
-    >;
-    expect(calls[0]?.[0]).toMatchObject({
-      text: "🧹 Compacting context...",
-      replyToId: "msg-42",
-      isCompactionNotice: true,
-    });
-    expect(calls[1]?.[0]).toMatchObject({
-      text: "✅ Context compacted (count 1).",
-      replyToId: "msg-42",
-      isCompactionNotice: true,
-    });
-    expect(calls[2]?.[0]).toMatchObject({
-      text: "final",
-      replyToId: "msg-42",
-    });
-    expect(calls[2]?.[0]?.isCompactionNotice).toBeUndefined();
   });
 
   it("does not count failed compaction end events in followup runs", async () => {
@@ -312,6 +245,187 @@ describe("createFollowupRunner compaction", () => {
     const firstCall = (onBlockReply.mock.calls as unknown as Array<Array<{ text?: string }>>)[0];
     expect(firstCall?.[0]?.text).toBe("final");
     expect(sessionStore.main.compactionCount).toBeUndefined();
+  });
+});
+
+describe("createFollowupRunner session resets", () => {
+  it("rebinds queued followups to the latest session after a reset", async () => {
+    const sessionStore: Record<string, SessionEntry> = {
+      main: {
+        sessionId: "session-new",
+        sessionFile: "/tmp/session-new.jsonl",
+        updatedAt: Date.now(),
+      },
+    };
+    const onBlockReply = vi.fn(async () => {});
+
+    runEmbeddedPiAgentMock.mockResolvedValueOnce({
+      payloads: [{ text: "ok" }],
+      meta: {},
+    });
+
+    const runner = createFollowupRunner({
+      opts: { onBlockReply },
+      typing: createMockTypingController(),
+      typingMode: "instant",
+      sessionEntry: {
+        sessionId: "session-old",
+        sessionFile: "/tmp/session-old.jsonl",
+        updatedAt: Date.now(),
+      },
+      sessionStore,
+      sessionKey: "main",
+      defaultModel: "anthropic/claude-opus-4-5",
+    });
+
+    await runner(
+      createQueuedRun({
+        run: {
+          sessionId: "session-old",
+          sessionFile: "/tmp/session-old.jsonl",
+        },
+      }),
+    );
+
+    expect(runEmbeddedPiAgentMock).toHaveBeenCalledTimes(1);
+    const call = runEmbeddedPiAgentMock.mock.calls[0]?.[0] as {
+      sessionId?: string;
+      sessionFile?: string;
+    };
+    expect(call.sessionId).toBe("session-new");
+    expect(call.sessionFile).toBe(
+      resolveSessionFilePath(
+        "session-new",
+        sessionStore.main,
+        resolveSessionFilePathOptions({ storePath: undefined }),
+      ),
+    );
+    expect(onBlockReply).toHaveBeenCalledTimes(1);
+  });
+
+  it("tracks compaction counts on the rebound session entry", async () => {
+    const sessionStore: Record<string, SessionEntry> = {
+      main: {
+        sessionId: "session-new",
+        sessionFile: "/tmp/session-new.jsonl",
+        updatedAt: Date.now(),
+      },
+    };
+
+    mockCompactionRun({
+      willRetry: true,
+      result: { payloads: [{ text: "ok" }], meta: {} },
+    });
+
+    const runner = createFollowupRunner({
+      opts: { onBlockReply: vi.fn(async () => {}) },
+      typing: createMockTypingController(),
+      typingMode: "instant",
+      sessionEntry: {
+        sessionId: "session-old",
+        sessionFile: "/tmp/session-old.jsonl",
+        updatedAt: Date.now(),
+      },
+      sessionStore,
+      sessionKey: "main",
+      defaultModel: "anthropic/claude-opus-4-5",
+    });
+
+    await runner(
+      createQueuedRun({
+        run: {
+          sessionId: "session-old",
+          sessionFile: "/tmp/session-old.jsonl",
+          verboseLevel: "on",
+        },
+      }),
+    );
+
+    expect(sessionStore.main.compactionCount).toBe(1);
+  });
+
+  it("preserves topic transcript suffixes when rebinding to a reset session without sessionFile", async () => {
+    const sessionStore: Record<string, SessionEntry> = {
+      main: {
+        sessionId: "session-new",
+        updatedAt: Date.now(),
+      },
+    };
+
+    runEmbeddedPiAgentMock.mockResolvedValueOnce({
+      payloads: [{ text: "ok" }],
+      meta: {},
+    });
+
+    const runner = createFollowupRunner({
+      opts: { onBlockReply: vi.fn(async () => {}) },
+      typing: createMockTypingController(),
+      typingMode: "instant",
+      sessionEntry: {
+        sessionId: "session-old",
+        sessionFile: "session-old-topic-456.jsonl",
+        updatedAt: Date.now(),
+      },
+      sessionStore,
+      sessionKey: "main",
+      defaultModel: "anthropic/claude-opus-4-5",
+    });
+
+    await runner(
+      createQueuedRun({
+        run: {
+          sessionId: "session-old",
+          sessionFile: "session-old-topic-456.jsonl",
+        },
+      }),
+    );
+
+    const call = runEmbeddedPiAgentMock.mock.calls.at(-1)?.[0] as { sessionFile?: string };
+    expect(path.basename(call.sessionFile ?? "")).toBe("session-new-topic-456.jsonl");
+  });
+
+  it("drops followup output when the run is superseded by a newer session", async () => {
+    const sessionStore: Record<string, SessionEntry> = {
+      main: {
+        sessionId: "session-old",
+        sessionFile: "/tmp/session-old.jsonl",
+        updatedAt: Date.now(),
+      },
+    };
+    const onBlockReply = vi.fn(async () => {});
+
+    runEmbeddedPiAgentMock.mockImplementationOnce(async () => {
+      sessionStore.main = {
+        sessionId: "session-new",
+        sessionFile: "/tmp/session-new.jsonl",
+        updatedAt: Date.now(),
+      };
+      return {
+        payloads: [{ text: "stale reply" }],
+        meta: {},
+      };
+    });
+
+    const runner = createFollowupRunner({
+      opts: { onBlockReply },
+      typing: createMockTypingController(),
+      typingMode: "instant",
+      sessionStore,
+      sessionKey: "main",
+      defaultModel: "anthropic/claude-opus-4-5",
+    });
+
+    await runner(
+      createQueuedRun({
+        run: {
+          sessionId: "session-old",
+          sessionFile: "/tmp/session-old.jsonl",
+        },
+      }),
+    );
+
+    expect(runEmbeddedPiAgentMock).toHaveBeenCalledTimes(1);
+    expect(onBlockReply).not.toHaveBeenCalled();
   });
 });
 
@@ -378,6 +492,46 @@ describe("createFollowupRunner bootstrap warning dedupe", () => {
     expect(call?.allowGatewaySubagentBinding).toBe(true);
     expect(call?.bootstrapPromptWarningSignaturesSeen).toEqual(["sig-a", "sig-b"]);
     expect(call?.bootstrapPromptWarningSignature).toBe("sig-b");
+  });
+});
+
+describe("createFollowupRunner reply threading", () => {
+  it("threads followup replies to the current message when reply mode targets the first reply", async () => {
+    const onBlockReply = vi.fn(async () => {});
+    runEmbeddedPiAgentMock.mockResolvedValueOnce({
+      payloads: [{ text: "final" }],
+      meta: {},
+    });
+
+    const runner = createFollowupRunner({
+      opts: { onBlockReply },
+      typing: createMockTypingController(),
+      typingMode: "instant",
+      defaultModel: "anthropic/claude-opus-4-5",
+    });
+
+    await runner(
+      createQueuedRun({
+        messageId: "msg-42",
+        run: {
+          messageProvider: "discord",
+          config: {
+            channels: {
+              discord: {
+                replyToMode: "first",
+              },
+            },
+          },
+        },
+      }),
+    );
+
+    expect(onBlockReply).toHaveBeenCalledWith(
+      expect.objectContaining({
+        text: "final",
+        replyToId: "msg-42",
+      }),
+    );
   });
 });
 

@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import path from "node:path";
 import {
   hasOutboundReplyContent,
   resolveSendableOutboundReplyParts,
@@ -10,9 +11,14 @@ import { DEFAULT_CONTEXT_TOKENS } from "../../agents/defaults.js";
 import { runWithModelFallback } from "../../agents/model-fallback.js";
 import { runEmbeddedPiAgent } from "../../agents/pi-embedded.js";
 import type { SessionEntry } from "../../config/sessions.js";
+import {
+  resolveSessionFilePath,
+  resolveSessionFilePathOptions,
+} from "../../config/sessions/paths.js";
 import type { TypingMode } from "../../config/types.js";
 import { logVerbose } from "../../globals.js";
 import { registerAgentRunContext } from "../../infra/agent-events.js";
+import { resolveAgentIdFromSessionKey } from "../../routing/session-key.js";
 import { defaultRuntime } from "../../runtime.js";
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import { stripHeartbeatToken } from "../heartbeat.js";
@@ -37,6 +43,32 @@ import { isRoutableChannel, routeReply } from "./route-reply.js";
 import { incrementRunCompactionCount, persistRunSessionUsage } from "./session-run-accounting.js";
 import { createTypingSignaler } from "./typing-mode.js";
 import type { TypingController } from "./typing.js";
+
+function transplantSessionFilePath(params: {
+  previousSessionId?: string;
+  previousSessionFile?: string;
+  nextSessionId: string;
+}): string | undefined {
+  const previousSessionId = params.previousSessionId?.trim();
+  const previousSessionFile = params.previousSessionFile?.trim();
+  if (!previousSessionId || !previousSessionFile) {
+    return undefined;
+  }
+  const parsed = path.parse(previousSessionFile);
+  if (!parsed.name) {
+    return undefined;
+  }
+  if (parsed.name === previousSessionId) {
+    return path.join(parsed.dir, `${params.nextSessionId}${parsed.ext}`);
+  }
+  if (!parsed.name.startsWith(`${previousSessionId}-`)) {
+    return undefined;
+  }
+  return path.join(
+    parsed.dir,
+    `${params.nextSessionId}${parsed.name.slice(previousSessionId.length)}${parsed.ext}`,
+  );
+}
 
 export function createFollowupRunner(params: {
   opts?: GetReplyOptions;
@@ -134,6 +166,51 @@ export function createFollowupRunner(params: {
 
   return async (queued: FollowupRun) => {
     try {
+      const resolveLatestSessionEntry = () =>
+        (sessionKey ? sessionStore?.[sessionKey] : undefined) ?? sessionEntry;
+      const rebindQueuedRunToCurrentSession = () => {
+        const latestEntry = resolveLatestSessionEntry();
+        const latestSessionId = latestEntry?.sessionId?.trim();
+        if (!latestSessionId || latestSessionId === queued.run.sessionId) {
+          return latestEntry;
+        }
+        const reboundSessionFile = resolveSessionFilePath(
+          latestSessionId,
+          latestEntry?.sessionFile?.trim()
+            ? latestEntry
+            : {
+                sessionFile: transplantSessionFilePath({
+                  previousSessionId: queued.run.sessionId,
+                  previousSessionFile: queued.run.sessionFile,
+                  nextSessionId: latestSessionId,
+                }),
+              },
+          resolveSessionFilePathOptions({
+            agentId: resolveAgentIdFromSessionKey(sessionKey),
+            storePath,
+          }),
+        );
+        queued.run.sessionId = latestSessionId;
+        queued.run.sessionFile = reboundSessionFile;
+        logVerbose(
+          `followup queue: rebound ${sessionKey ?? queued.run.sessionId} to session ${latestSessionId}`,
+        );
+        return latestEntry
+          ? {
+              ...latestEntry,
+              sessionId: latestSessionId,
+              sessionFile: reboundSessionFile,
+            }
+          : latestEntry;
+      };
+      const isQueuedRunSuperseded = () => {
+        const latestEntry = resolveLatestSessionEntry();
+        const latestSessionId = latestEntry?.sessionId?.trim();
+        const runSessionId = queued.run.sessionId?.trim();
+        return Boolean(latestSessionId && runSessionId && latestSessionId !== runSessionId);
+      };
+
+      let activeSessionEntry = rebindQueuedRunToCurrentSession();
       const runId = crypto.randomUUID();
       const shouldSurfaceToControlUi = isInternalMessageChannel(
         resolveOriginMessageProvider({
@@ -148,49 +225,10 @@ export function createFollowupRunner(params: {
           isControlUiVisible: shouldSurfaceToControlUi,
         });
       }
-      const replyToChannel = resolveOriginMessageProvider({
-        originatingChannel: queued.originatingChannel,
-        provider: queued.run.messageProvider,
-      }) as OriginatingChannelType | undefined;
-      const replyToMode = resolveReplyToMode(
-        queued.run.config,
-        replyToChannel,
-        queued.originatingAccountId,
-        queued.originatingChatType,
-      );
-      const currentMessageId = queued.messageId?.trim() || undefined;
-      const applyFollowupReplyThreading = (payloads: ReplyPayload[]) =>
-        applyReplyThreading({
-          payloads,
-          replyToMode,
-          replyToChannel,
-          currentMessageId,
-        });
-      const sendCompactionNotice = async (text: string) => {
-        const noticePayloads = applyFollowupReplyThreading([
-          {
-            text,
-            replyToCurrent: true,
-            isCompactionNotice: true,
-          },
-        ]);
-        if (noticePayloads.length === 0) {
-          return;
-        }
-        try {
-          await sendFollowupPayloads(noticePayloads, queued);
-        } catch (err) {
-          logVerbose(
-            `followup queue: compaction notice delivery failed (non-fatal): ${String(err)}`,
-          );
-        }
-      };
       let autoCompactionCount = 0;
       let runResult: Awaited<ReturnType<typeof runEmbeddedPiAgent>>;
       let fallbackProvider = queued.run.provider;
       let fallbackModel = queued.run.model;
-      const activeSessionEntry =
-        (sessionKey ? sessionStore?.[sessionKey] : undefined) ?? sessionEntry;
       let bootstrapPromptWarningSignaturesSeen = resolveBootstrapWarningSignaturesSeen(
         activeSessionEntry?.systemPromptReport,
       );
@@ -266,9 +304,6 @@ export function createFollowupRunner(params: {
                     return;
                   }
                   const phase = typeof evt.data.phase === "string" ? evt.data.phase : "";
-                  if (phase === "start") {
-                    void sendCompactionNotice("🧹 Compacting context...");
-                  }
                   const completed = evt.data?.completed === true;
                   if (phase === "end" && completed) {
                     attemptCompactionCount += 1;
@@ -304,8 +339,15 @@ export function createFollowupRunner(params: {
       const contextTokensUsed =
         agentCfgContextTokens ??
         lookupContextTokens(modelUsed) ??
-        sessionEntry?.contextTokens ??
+        activeSessionEntry?.contextTokens ??
         DEFAULT_CONTEXT_TOKENS;
+
+      if (isQueuedRunSuperseded()) {
+        logVerbose(
+          `followup queue: dropping superseded reply for ${sessionKey ?? queued.run.sessionId}`,
+        );
+        return;
+      }
 
       if (storePath && sessionKey) {
         await persistRunSessionUsage({
@@ -324,6 +366,9 @@ export function createFollowupRunner(params: {
       }
 
       const payloadArray = runResult.payloads ?? [];
+      if (payloadArray.length === 0) {
+        return;
+      }
       const sanitizedPayloads = payloadArray.flatMap((payload) => {
         const text = payload.text;
         if (!text || !text.includes("HEARTBEAT_OK")) {
@@ -336,7 +381,24 @@ export function createFollowupRunner(params: {
         }
         return [{ ...payload, text: stripped.text }];
       });
-      const replyTaggedPayloads = applyFollowupReplyThreading(sanitizedPayloads);
+      const replyToChannel = resolveOriginMessageProvider({
+        originatingChannel: queued.originatingChannel,
+        provider: queued.run.messageProvider,
+      }) as OriginatingChannelType | undefined;
+      const replyToMode = resolveReplyToMode(
+        queued.run.config,
+        replyToChannel,
+        queued.originatingAccountId,
+        queued.originatingChatType,
+      );
+      const currentMessageId = queued.messageId?.trim() || undefined;
+
+      const replyTaggedPayloads: ReplyPayload[] = applyReplyThreading({
+        payloads: sanitizedPayloads,
+        replyToMode,
+        replyToChannel,
+        currentMessageId,
+      });
 
       const dedupedPayloads = filterMessagingToolDuplicates({
         payloads: replyTaggedPayloads,
@@ -360,11 +422,11 @@ export function createFollowupRunner(params: {
           accountId: queued.run.agentAccountId,
         }),
       });
-      let finalPayloads = suppressMessagingToolReplies ? [] : mediaFilteredPayloads;
+      const finalPayloads = suppressMessagingToolReplies ? [] : mediaFilteredPayloads;
 
       if (autoCompactionCount > 0) {
         const count = await incrementRunCompactionCount({
-          sessionEntry,
+          sessionEntry: activeSessionEntry ?? sessionEntry,
           sessionStore,
           sessionKey,
           storePath,
@@ -372,21 +434,13 @@ export function createFollowupRunner(params: {
           lastCallUsage: runResult.meta?.agentMeta?.lastCallUsage,
           contextTokensUsed,
         });
-        const suffix = typeof count === "number" ? ` (count ${count})` : "";
-        const completionText =
-          queued.run.verboseLevel && queued.run.verboseLevel !== "off"
-            ? `🧹 Auto-compaction complete${suffix}.`
-            : `✅ Context compacted${suffix}.`;
-        finalPayloads = [
-          ...applyFollowupReplyThreading([
-            {
-              text: completionText,
-              replyToCurrent: true,
-              isCompactionNotice: true,
-            },
-          ]),
-          ...finalPayloads,
-        ];
+        if (queued.run.verboseLevel && queued.run.verboseLevel !== "off") {
+          const suffix = typeof count === "number" ? ` (count ${count})` : "";
+          finalPayloads.unshift({
+            text: `🧹 Auto-compaction complete${suffix}.`,
+            isCompactionNotice: true,
+          });
+        }
       }
 
       if (finalPayloads.length === 0) {

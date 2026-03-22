@@ -1059,9 +1059,11 @@
                     "group": "Building Plugins",
                     "pages": [
                       "plugins/building-plugins",
+                      "plugins/sdk-tool-plugins",
                       "plugins/sdk-channel-plugins",
                       "plugins/sdk-provider-plugins",
-                      "plugins/sdk-migration"
+                      "plugins/sdk-migration",
+                      "plugins/sdk-troubleshooting"
                     ]
                   },
                   {
@@ -1069,9 +1071,12 @@
                     "pages": [
                       "plugins/sdk-overview",
                       "plugins/sdk-entrypoints",
+                      "plugins/sdk-channel-interface",
+                      "plugins/sdk-provider-interface",
                       "plugins/sdk-runtime",
                       "plugins/sdk-setup",
                       "plugins/sdk-testing",
+                      "plugins/sdk-subpaths",
                       "plugins/manifest",
                       "plugins/architecture"
                     ]

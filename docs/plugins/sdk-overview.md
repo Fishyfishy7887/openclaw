@@ -1,7 +1,7 @@
 ---
 title: "Plugin SDK Overview"
 sidebarTitle: "SDK Overview"
-summary: "Import map, registration API reference, and SDK architecture"
+summary: "Registration API reference, subpath guidance, and SDK architecture"
 read_when:
   - You need to know which SDK subpath to import from
   - You want a reference for all registration methods on OpenClawPluginApi
@@ -16,6 +16,7 @@ reference for **what to import** and **what you can register**.
 <Tip>
   **Looking for a how-to guide?**
   - First plugin? Start with [Getting Started](/plugins/building-plugins)
+  - Tool plugin? See [Tool Plugins](/plugins/sdk-tool-plugins)
   - Channel plugin? See [Channel Plugins](/plugins/sdk-channel-plugins)
   - Provider plugin? See [Provider Plugins](/plugins/sdk-provider-plugins)
 </Tip>
@@ -35,77 +36,19 @@ import { definePluginEntry } from "openclaw/plugin-sdk";
 Each subpath is a small, self-contained module. This keeps startup fast and
 prevents circular dependency issues.
 
-## Subpath reference
+For a short public subpath index, see [SDK Subpaths](/plugins/sdk-subpaths).
 
-The most commonly used subpaths, grouped by purpose. The full list of 100+
-subpaths is in `scripts/lib/plugin-sdk-entrypoints.json`.
+## Where imports usually start
 
-### Plugin entry
+| If you are building...          | Start here                         | Then read                                                                                                          |
+| ------------------------------- | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| a tool, hook, or command plugin | `openclaw/plugin-sdk/plugin-entry` | [Tool Plugins](/plugins/sdk-tool-plugins)                                                                          |
+| a channel plugin                | `openclaw/plugin-sdk/core`         | [Channel Plugins](/plugins/sdk-channel-plugins) and [Channel Plugin Interface](/plugins/sdk-channel-interface)     |
+| a provider plugin               | `openclaw/plugin-sdk/plugin-entry` | [Provider Plugins](/plugins/sdk-provider-plugins) and [Provider Plugin Interface](/plugins/sdk-provider-interface) |
+| setup/config surfaces           | `openclaw/plugin-sdk/core`         | [Plugin Setup and Config](/plugins/sdk-setup)                                                                      |
+| test helpers                    | `openclaw/plugin-sdk/testing`      | [Testing](/plugins/sdk-testing)                                                                                    |
 
-| Subpath                   | Key exports                                                                                                                            |
-| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| `plugin-sdk/plugin-entry` | `definePluginEntry`                                                                                                                    |
-| `plugin-sdk/core`         | `defineChannelPluginEntry`, `createChatChannelPlugin`, `createChannelPluginBase`, `defineSetupPluginEntry`, `buildChannelConfigSchema` |
-
-<AccordionGroup>
-  <Accordion title="Channel subpaths">
-    | Subpath | Key exports |
-    | --- | --- |
-    | `plugin-sdk/channel-setup` | `createOptionalChannelSetupSurface` |
-    | `plugin-sdk/channel-pairing` | `createChannelPairingController` |
-    | `plugin-sdk/channel-reply-pipeline` | `createChannelReplyPipeline` |
-    | `plugin-sdk/channel-config-helpers` | `createHybridChannelConfigAdapter` |
-    | `plugin-sdk/channel-config-schema` | Channel config schema types |
-    | `plugin-sdk/channel-policy` | `resolveChannelGroupRequireMention` |
-    | `plugin-sdk/channel-lifecycle` | `createAccountStatusSink` |
-    | `plugin-sdk/channel-inbound` | Debounce, mention matching, envelope helpers |
-    | `plugin-sdk/channel-send-result` | Reply result types |
-    | `plugin-sdk/channel-actions` | `createMessageToolButtonsSchema`, `createMessageToolCardSchema` |
-    | `plugin-sdk/channel-targets` | Target parsing/matching helpers |
-    | `plugin-sdk/channel-contract` | Channel contract types |
-    | `plugin-sdk/channel-feedback` | Feedback/reaction wiring |
-  </Accordion>
-
-  <Accordion title="Provider subpaths">
-    | Subpath | Key exports |
-    | --- | --- |
-    | `plugin-sdk/provider-auth` | `createProviderApiKeyAuthMethod`, `ensureApiKeyFromOptionEnvOrPrompt`, `upsertAuthProfile` |
-    | `plugin-sdk/provider-models` | `normalizeModelCompat` |
-    | `plugin-sdk/provider-catalog` | Catalog type re-exports |
-    | `plugin-sdk/provider-usage` | `fetchClaudeUsage` and similar |
-    | `plugin-sdk/provider-stream` | Stream wrapper types |
-    | `plugin-sdk/provider-onboard` | Onboarding config patch helpers |
-  </Accordion>
-
-  <Accordion title="Auth and security subpaths">
-    | Subpath | Key exports |
-    | --- | --- |
-    | `plugin-sdk/command-auth` | `resolveControlCommandGate` |
-    | `plugin-sdk/allow-from` | `formatAllowFromLowercase` |
-    | `plugin-sdk/secret-input` | Secret input parsing helpers |
-    | `plugin-sdk/webhook-ingress` | Webhook request/target helpers |
-  </Accordion>
-
-  <Accordion title="Runtime and storage subpaths">
-    | Subpath | Key exports |
-    | --- | --- |
-    | `plugin-sdk/runtime-store` | `createPluginRuntimeStore` |
-    | `plugin-sdk/config-runtime` | Config load/write helpers |
-    | `plugin-sdk/infra-runtime` | System event/heartbeat helpers |
-    | `plugin-sdk/agent-runtime` | Agent dir/identity/workspace helpers |
-    | `plugin-sdk/directory-runtime` | Config-backed directory query/dedup |
-    | `plugin-sdk/keyed-async-queue` | `KeyedAsyncQueue` |
-  </Accordion>
-
-  <Accordion title="Capability and testing subpaths">
-    | Subpath | Key exports |
-    | --- | --- |
-    | `plugin-sdk/image-generation` | Image generation provider types |
-    | `plugin-sdk/media-understanding` | Media understanding provider types |
-    | `plugin-sdk/speech` | Speech provider types |
-    | `plugin-sdk/testing` | `installCommonResolveTargetErrorCases`, `shouldAckReaction` |
-  </Accordion>
-</AccordionGroup>
+Use the task-specific guides to choose the supporting imports for that job.
 
 ## Registration API
 
@@ -188,9 +131,13 @@ my-plugin/
 
 ## Related
 
+- [SDK Subpaths](/plugins/sdk-subpaths) — supported public subpaths
 - [Entry Points](/plugins/sdk-entrypoints) — `definePluginEntry` and `defineChannelPluginEntry` options
+- [Channel Plugin Interface](/plugins/sdk-channel-interface) — public `ChannelPlugin` shape
+- [Provider Plugin Interface](/plugins/sdk-provider-interface) — public `ProviderPlugin` shape
 - [Runtime Helpers](/plugins/sdk-runtime) — full `api.runtime` namespace reference
 - [Setup and Config](/plugins/sdk-setup) — packaging, manifests, config schemas
 - [Testing](/plugins/sdk-testing) — test utilities and lint rules
+- [Tool Plugins](/plugins/sdk-tool-plugins) — build tool, hook, and command plugins
 - [SDK Migration](/plugins/sdk-migration) — migrating from deprecated surfaces
 - [Plugin Internals](/plugins/architecture) — deep architecture and capability model

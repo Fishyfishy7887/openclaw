@@ -258,6 +258,9 @@ OPENCLAW_TEST_PROFILE=low OPENCLAW_TEST_SERIAL_GATEWAY=1 pnpm test
 ## Related
 
 - [SDK Overview](/plugins/sdk-overview) -- import conventions
+- [Channel Plugin Interface](/plugins/sdk-channel-interface) -- public `ChannelPlugin` shape
+- [Provider Plugin Interface](/plugins/sdk-provider-interface) -- public `ProviderPlugin` shape
+- [Tool Plugins](/plugins/sdk-tool-plugins) -- tool, hook, and command plugin guide
 - [SDK Channel Plugins](/plugins/sdk-channel-plugins) -- channel plugin interface
 - [SDK Provider Plugins](/plugins/sdk-provider-plugins) -- provider plugin hooks
 - [Building Plugins](/plugins/building-plugins) -- getting started guide

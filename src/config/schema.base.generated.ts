@@ -492,6 +492,12 @@ export const GENERATED_BASE_CONFIG_SCHEMA = {
                   type: "string",
                   pattern: "^#?[0-9a-fA-F]{6}$",
                 },
+                headless: {
+                  type: "boolean",
+                },
+                executablePath: {
+                  type: "string",
+                },
               },
               required: ["color"],
               additionalProperties: false,

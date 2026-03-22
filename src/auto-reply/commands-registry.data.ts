@@ -609,6 +609,21 @@ function buildChatCommands(): ChatCommandDefinition[] {
       category: "session",
     }),
     defineChatCommand({
+      key: "restore",
+      nativeName: "restore",
+      description: "Restore an archived session.",
+      textAlias: "/restore",
+      acceptsArgs: true,
+      category: "session",
+      args: [
+        {
+          name: "number",
+          description: "Archive number from /restore list",
+          type: "number",
+        },
+      ],
+    }),
+    defineChatCommand({
       key: "compact",
       nativeName: "compact",
       description: "Compact the session context.",

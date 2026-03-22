@@ -26,6 +26,7 @@ import { handleMcpCommand } from "./commands-mcp.js";
 import { handleModelsCommand } from "./commands-models.js";
 import { handlePluginCommand } from "./commands-plugin.js";
 import { handlePluginsCommand } from "./commands-plugins.js";
+import { handleRestoreCommand } from "./commands-restore.js";
 import {
   handleAbortTrigger,
   handleActivationCommand,
@@ -203,6 +204,7 @@ export async function handleCommands(params: HandleCommandsParams): Promise<Comm
       handleModelsCommand,
       handleStopCommand,
       handleCompactCommand,
+      handleRestoreCommand,
       handleAbortTrigger,
     ];
   }

@@ -6,6 +6,7 @@ import type { ModelCatalogEntry } from "../../agents/model-catalog.js";
 import {
   buildConfiguredModelCatalog,
   buildAllowedModelSet,
+  buildModelAliasIndex,
   type ModelAliasIndex,
   modelKey,
   normalizeModelRef,
@@ -16,6 +17,7 @@ import {
 } from "../../agents/model-selection.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
+import type { AgentModelConfig } from "../../config/types.agents-shared.js";
 import { applyModelOverrideToSessionEntry } from "../../sessions/model-overrides.js";
 import { resolveThreadParentSessionKey } from "../../sessions/session-key-utils.js";
 import type { ThinkLevel } from "./directives.js";
@@ -60,6 +62,70 @@ function loadModelCatalogRuntime() {
 function loadSessionStoreRuntime() {
   sessionStoreRuntimePromise ??= import("../../config/sessions/store.runtime.js");
   return sessionStoreRuntimePromise;
+}
+
+/**
+ * Collect all configured image models (primary + fallbacks) into a Set of model keys.
+ * Resolves aliases using aliasIndex and defaultProvider.
+ * Returns a Set of both raw strings and resolved "provider/model" keys.
+ */
+function collectImageModelKeys(
+  imageModelConfig: AgentModelConfig | undefined,
+  aliasIndex?: ModelAliasIndex,
+  defaultProvider?: string,
+): Set<string> {
+  const keys = new Set<string>();
+  if (!imageModelConfig) {
+    return keys;
+  }
+
+  const addModelKey = (rawModel: string) => {
+    const trimmed = rawModel.trim();
+    if (!trimmed) {
+      return;
+    }
+
+    // Always add the raw string for backward compatibility
+    keys.add(trimmed);
+
+    // Also resolve alias and add canonical key
+    if (aliasIndex && defaultProvider) {
+      const resolved = resolveModelRefFromString({
+        raw: trimmed,
+        defaultProvider,
+        aliasIndex,
+      });
+      if (resolved) {
+        keys.add(modelKey(resolved.ref.provider, resolved.ref.model));
+      }
+    }
+  };
+
+  if (typeof imageModelConfig === "string") {
+    addModelKey(imageModelConfig);
+  } else {
+    if (imageModelConfig.primary?.trim()) {
+      addModelKey(imageModelConfig.primary);
+    }
+    if (Array.isArray(imageModelConfig.fallbacks)) {
+      for (const fb of imageModelConfig.fallbacks) {
+        if (fb?.trim()) {
+          addModelKey(fb);
+        }
+      }
+    }
+  }
+  return keys;
+}
+
+/**
+ * Check if a given provider/model combination is in the set of image models.
+ * Normalizes the key format for comparison.
+ */
+function isImageModel(provider: string, model: string, imageModelKeys: Set<string>): boolean {
+  const key = modelKey(provider, model);
+  // Check both "provider/model" format and raw model string
+  return imageModelKeys.has(key) || imageModelKeys.has(`${provider}/${model}`);
 }
 
 const FUZZY_VARIANT_TOKENS = [
@@ -302,6 +368,9 @@ export async function createModelSelectionState(params: {
   /** True when heartbeat.model was explicitly resolved for this run.
    *  In that case, skip session-stored overrides so the heartbeat selection wins. */
   hasResolvedHeartbeatModelOverride?: boolean;
+  /** True when images triggered a model switch to imageModel.
+   *  In that case, skip session-stored overrides so the image model wins. */
+  hasAppliedImageModelOverride?: boolean;
 }): Promise<ModelSelectionState> {
   const timingEnabled = shouldLogModelSelectionTiming();
   const startMs = timingEnabled ? Date.now() : 0;
@@ -413,9 +482,33 @@ export async function createModelSelectionState(params: {
     parentSessionKey,
   });
   // Skip stored session model override only when an explicit heartbeat.model
-  // was resolved. Heartbeat runs without heartbeat.model should still inherit
+  // was resolved. For image-triggered model switches, we check if the stored
+  // override model supports images (is in the imageModel list). If not, we
+  // skip the stored override to allow automatic image model switching.
+  // Heartbeat runs without heartbeat.model should still inherit
   // the regular session/parent model override behavior.
-  const skipStoredOverride = params.hasResolvedHeartbeatModelOverride === true;
+  const skipForHeartbeat = params.hasResolvedHeartbeatModelOverride === true;
+
+  // When images triggered a model switch, check if stored override is an image model
+  let skipForImageSwitch = false;
+  if (params.hasAppliedImageModelOverride && storedOverride?.model) {
+    // Build alias index for resolving model aliases
+    const aliasIndex = buildModelAliasIndex({ cfg, defaultProvider });
+    const imageModelKeys = collectImageModelKeys(
+      cfg.agents?.defaults?.imageModel,
+      aliasIndex,
+      defaultProvider,
+    );
+    const storedProvider = storedOverride.provider || defaultProvider;
+    if (!isImageModel(storedProvider, storedOverride.model, imageModelKeys)) {
+      // Stored override is not an image model, skip it for image requests
+      skipForImageSwitch = true;
+    }
+  }
+
+  const skipStoredOverride = skipForHeartbeat || skipForImageSwitch;
+  // Track if we're using a stored override (for auth profile logic below)
+  let usingStoredOverride = false;
   if (storedOverride?.model && !skipStoredOverride) {
     const normalizedStoredOverride = normalizeModelRef(
       storedOverride.provider || defaultProvider,
@@ -425,10 +518,23 @@ export async function createModelSelectionState(params: {
     if (allowedModelKeys.size === 0 || allowedModelKeys.has(key)) {
       provider = normalizedStoredOverride.provider;
       model = normalizedStoredOverride.model;
+      usingStoredOverride = true;
     }
   }
 
-  if (sessionEntry && sessionStore && sessionKey && sessionEntry.authProfileOverride) {
+  // Skip auth profile override clear when image model is temporarily switched
+  // AND we're not using a user-selected stored override.
+  // The provider change is transient and should not clear saved credentials.
+  // When using stored override, the user explicitly chose a model, so auth profile
+  // checks should proceed normally.
+  const skipAuthProfileClear = params.hasAppliedImageModelOverride && !usingStoredOverride;
+  if (
+    sessionEntry &&
+    sessionStore &&
+    sessionKey &&
+    sessionEntry.authProfileOverride &&
+    !skipAuthProfileClear
+  ) {
     const { ensureAuthProfileStore } = await import("../../agents/auth-profiles.runtime.js");
     const store = ensureAuthProfileStore(undefined, {
       allowKeychainPrompt: false,

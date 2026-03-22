@@ -2,7 +2,14 @@ import fs from "node:fs";
 import path from "node:path";
 import { CURRENT_SESSION_VERSION, SessionManager } from "@mariozechner/pi-coding-agent";
 import { resolveSessionAgentId } from "../../agents/agent-scope.js";
-import { resolveThinkingDefault } from "../../agents/model-selection.js";
+import {
+  buildAllowedModelSet,
+  buildModelAliasIndex,
+  modelKey,
+  resolveDefaultModelForAgent,
+  resolveModelRefFromString,
+  resolveThinkingDefault,
+} from "../../agents/model-selection.js";
 import { rewriteTranscriptEntriesInSessionFile } from "../../agents/pi-embedded-runner/transcript-rewrite.js";
 import { resolveAgentTimeoutMs } from "../../agents/timeout.js";
 import { dispatchInboundMessage } from "../../auto-reply/dispatch.js";
@@ -10,6 +17,8 @@ import { createReplyDispatcher } from "../../auto-reply/reply/reply-dispatcher.j
 import type { MsgContext } from "../../auto-reply/templating.js";
 import { isSilentReplyText, SILENT_REPLY_TOKEN } from "../../auto-reply/tokens.js";
 import type { ReplyPayload } from "../../auto-reply/types.js";
+import type { OpenClawConfig } from "../../config/config.js";
+import { resolveAgentModelPrimaryValue } from "../../config/model-input.js";
 import { resolveSessionFilePath } from "../../config/sessions.js";
 import { jsonUtf8Bytes } from "../../infra/json-utf8-bytes.js";
 import { type SavedMedia, saveMediaBuffer } from "../../media/store.js";
@@ -71,6 +80,90 @@ import type {
   GatewayRequestHandlerOptions,
   GatewayRequestHandlers,
 } from "./types.js";
+
+/**
+ * Filter fallback models against the agent allowlist.
+ * Only include fallbacks that are in the allowed set.
+ */
+function filterFallbacksByAllowlist(params: {
+  fallbacks: string[];
+  cfg: OpenClawConfig;
+  agentId?: string;
+  aliasIndex: ReturnType<typeof buildModelAliasIndex>;
+  defaultProvider: string;
+}): string[] {
+  const { fallbacks, cfg, agentId, aliasIndex, defaultProvider } = params;
+  const { allowAny, allowedKeys } = buildAllowedModelSet({
+    cfg,
+    catalog: [],
+    defaultProvider,
+    defaultModel: undefined,
+    agentId,
+  });
+  if (allowAny) {
+    return fallbacks.filter((fb) => fb?.trim());
+  }
+  return fallbacks.filter((fb) => {
+    if (!fb?.trim()) {
+      return false;
+    }
+    const resolved = resolveModelRefFromString({
+      raw: fb.trim(),
+      defaultProvider,
+      aliasIndex,
+    });
+    if (!resolved) {
+      // If can't resolve, try matching raw string directly
+      return allowedKeys.has(fb.trim());
+    }
+    const key = modelKey(resolved.ref.provider, resolved.ref.model);
+    // Check both full key and raw string
+    return allowedKeys.has(key) || allowedKeys.has(fb.trim());
+  });
+}
+
+/**
+ * Canonicalize fallback model strings by resolving them with the image model's provider.
+ * This ensures fallbacks are resolved in the correct provider context when the image model
+ * lives on a different provider than the global default.
+ */
+function canonicalizeFallbacks(params: {
+  fallbacks: string[];
+  imageModelRaw: string;
+  aliasIndex: ReturnType<typeof buildModelAliasIndex>;
+  agentDefaultProvider: string;
+}): string[] {
+  const { fallbacks, imageModelRaw, aliasIndex, agentDefaultProvider } = params;
+
+  // Resolve the image model to get its provider
+  const imageModelResolved = resolveModelRefFromString({
+    raw: imageModelRaw.trim(),
+    defaultProvider: agentDefaultProvider,
+    aliasIndex,
+  });
+
+  // Use the image model's provider as the default for resolving fallbacks
+  const fallbackDefaultProvider = imageModelResolved?.ref.provider ?? agentDefaultProvider;
+
+  return fallbacks
+    .map((fb) => {
+      if (!fb?.trim()) {
+        return null;
+      }
+      const resolved = resolveModelRefFromString({
+        raw: fb.trim(),
+        defaultProvider: fallbackDefaultProvider,
+        aliasIndex,
+      });
+      if (!resolved) {
+        // Return the raw string if resolution fails
+        return fb.trim();
+      }
+      // Return canonical provider/model format
+      return modelKey(resolved.ref.provider, resolved.ref.model);
+    })
+    .filter((fb): fb is string => fb !== null);
+}
 
 type TranscriptAppendResult = {
   ok: boolean;
@@ -1303,8 +1396,138 @@ export const chatHandlers: GatewayRequestHandlers = {
         return;
       }
     }
+
     const rawSessionKey = p.sessionKey;
     const { cfg, entry, canonicalKey: sessionKey } = loadSessionEntry(rawSessionKey);
+
+    // Resolve agentId early for image model allowlist check
+    const agentId = resolveSessionAgentId({
+      sessionKey,
+      config: cfg,
+    });
+
+    // When images are detected, switch to the configured image model.
+    // This ensures non-vision models don't fail when users send images via Dashboard.
+    let imageModelOverride: string | undefined;
+    let imageModelFallbacks: string[] | undefined;
+    if (parsedImages.length > 0) {
+      const imageModelConfig = cfg.agents?.defaults?.imageModel;
+      const imageModelPrimary = resolveAgentModelPrimaryValue(imageModelConfig);
+      if (imageModelPrimary) {
+        // Resolve per-agent default provider for correct model resolution
+        const agentDefault = resolveDefaultModelForAgent({ cfg, agentId });
+        const defaultProvider = agentDefault.provider;
+        // Build alias index for resolving model aliases (used for checking and filtering)
+        const aliasIndex = buildModelAliasIndex({ cfg, defaultProvider });
+
+        // Check if user has a stored model override that is already an image model
+        // If so, respect user's choice and don't switch
+        const sessionModelOverride = entry?.modelOverride;
+        const sessionProviderOverride = entry?.providerOverride;
+        if (sessionModelOverride) {
+          // Collect all image model keys for checking (resolve aliases to full provider/model format)
+          const imageModelKeys = new Set<string>();
+
+          // Helper to resolve and add model key
+          const addResolvedModelKey = (rawModel: string) => {
+            const resolved = resolveModelRefFromString({
+              raw: rawModel.trim(),
+              defaultProvider,
+              aliasIndex,
+            });
+            if (resolved) {
+              const key = `${resolved.ref.provider}/${resolved.ref.model}`;
+              imageModelKeys.add(key);
+            }
+            // Also add the raw string for backward compatibility
+            imageModelKeys.add(rawModel.trim());
+          };
+
+          if (imageModelPrimary) {
+            addResolvedModelKey(imageModelPrimary);
+          }
+          if (typeof imageModelConfig === "object" && Array.isArray(imageModelConfig.fallbacks)) {
+            for (const fb of imageModelConfig.fallbacks) {
+              if (fb?.trim()) {
+                addResolvedModelKey(fb);
+              }
+            }
+          }
+
+          // Resolve user's stored model to full provider/model format
+          const userRawModel = sessionProviderOverride
+            ? `${sessionProviderOverride}/${sessionModelOverride}`
+            : sessionModelOverride;
+          const userResolved = resolveModelRefFromString({
+            raw: userRawModel,
+            defaultProvider,
+            aliasIndex,
+          });
+          const userModelKey = userResolved
+            ? `${userResolved.ref.provider}/${userResolved.ref.model}`
+            : userRawModel;
+
+          // Check if user's stored model is an image model
+          // Check both full key (provider/model) and raw string for providerless configs
+          if (imageModelKeys.has(userModelKey) || imageModelKeys.has(sessionModelOverride)) {
+            context.logGateway.info(
+              `[image-model-switch] User's stored model ${userModelKey} is already an image model, respecting user choice`,
+            );
+            // Don't set imageModelOverride, let user's choice take precedence
+          } else {
+            // User's stored model is not an image model, switch to imageModel
+            imageModelOverride = imageModelPrimary;
+            // Filter fallbacks against agent allowlist
+            if (typeof imageModelConfig === "object" && Array.isArray(imageModelConfig.fallbacks)) {
+              const filtered = filterFallbacksByAllowlist({
+                fallbacks: imageModelConfig.fallbacks,
+                cfg,
+                agentId,
+                aliasIndex,
+                defaultProvider,
+              });
+              // Canonicalize fallbacks with image model's provider context
+              imageModelFallbacks = canonicalizeFallbacks({
+                fallbacks: filtered,
+                imageModelRaw: imageModelPrimary,
+                aliasIndex,
+                agentDefaultProvider: defaultProvider,
+              });
+            } else {
+              imageModelFallbacks = [];
+            }
+            context.logGateway.info(
+              `[image-model-switch] Detected ${parsedImages.length} image(s), switching to model: ${imageModelOverride}${imageModelFallbacks && imageModelFallbacks.length > 0 ? ` with ${imageModelFallbacks.length} fallback(s)` : " (no fallbacks)"}`,
+            );
+          }
+        } else {
+          // No stored override, switch to imageModel
+          imageModelOverride = imageModelPrimary;
+          // Filter fallbacks against agent allowlist
+          if (typeof imageModelConfig === "object" && Array.isArray(imageModelConfig.fallbacks)) {
+            const filtered = filterFallbacksByAllowlist({
+              fallbacks: imageModelConfig.fallbacks,
+              cfg,
+              agentId,
+              aliasIndex,
+              defaultProvider,
+            });
+            // Canonicalize fallbacks with image model's provider context
+            imageModelFallbacks = canonicalizeFallbacks({
+              fallbacks: filtered,
+              imageModelRaw: imageModelPrimary,
+              aliasIndex,
+              agentDefaultProvider: defaultProvider,
+            });
+          } else {
+            imageModelFallbacks = [];
+          }
+          context.logGateway.info(
+            `[image-model-switch] Detected ${parsedImages.length} image(s), switching to model: ${imageModelOverride}${imageModelFallbacks && imageModelFallbacks.length > 0 ? ` with ${imageModelFallbacks.length} fallback(s)` : " (no fallbacks)"}`,
+          );
+        }
+      }
+    }
     const timeoutMs = resolveAgentTimeoutMs({
       cfg,
       overrideMs: p.timeoutMs,
@@ -1436,10 +1659,6 @@ export const chatHandlers: GatewayRequestHandlers = {
         GatewayClientScopes: client?.connect?.scopes,
       };
 
-      const agentId = resolveSessionAgentId({
-        sessionKey,
-        config: cfg,
-      });
       const { onModelSelected, ...replyPipeline } = createChannelReplyPipeline({
         cfg,
         agentId,
@@ -1526,6 +1745,8 @@ export const chatHandlers: GatewayRequestHandlers = {
           runId: clientRunId,
           abortSignal: abortController.signal,
           images: parsedImages.length > 0 ? parsedImages : undefined,
+          modelOverride: imageModelOverride,
+          modelOverrideFallbacks: imageModelFallbacks,
           onAgentRunStart: (runId) => {
             agentRunStarted = true;
             void emitUserTranscriptUpdate();

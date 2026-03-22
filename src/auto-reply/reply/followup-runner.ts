@@ -426,7 +426,7 @@ export function createFollowupRunner(params: {
 
       if (autoCompactionCount > 0) {
         const count = await incrementRunCompactionCount({
-          sessionEntry: activeSessionEntry,
+          sessionEntry: activeSessionEntry ?? sessionEntry,
           sessionStore,
           sessionKey,
           storePath,

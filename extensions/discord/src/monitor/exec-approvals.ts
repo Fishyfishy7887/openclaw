@@ -502,7 +502,7 @@ export class DiscordExecApprovalHandler {
 
     this.requestCache.set(request.id, request);
 
-    const { rest, request: discordRequest } = createDiscordClient(
+    const { rest, sendRequest: discordRequest } = createDiscordClient(
       { token: this.opts.token, accountId: this.opts.accountId },
       this.opts.cfg,
     );

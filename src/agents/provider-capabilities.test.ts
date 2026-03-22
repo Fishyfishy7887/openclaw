@@ -17,6 +17,13 @@ const resolveProviderCapabilitiesWithPluginMock = vi.fn((params: { provider: str
         geminiThoughtSignatureSanitization: true,
         geminiThoughtSignatureModelHints: ["gemini"],
       };
+    case "deepinfra":
+      return {
+        openAiCompatTurnValidation: false,
+        geminiThoughtSignatureSanitization: true,
+        geminiThoughtSignatureModelHints: ["gemini"],
+        dropThinkingBlockModelHints: ["claude"],
+      };
     case "openai-codex":
       return {
         providerFamily: "openai",
@@ -133,6 +140,12 @@ describe("resolveProviderCapabilities", () => {
     ).toBe(true);
     expect(
       shouldSanitizeGeminiThoughtSignaturesForModel({
+        provider: "deepinfra",
+        modelId: "google/gemini-2.5-pro",
+      }),
+    ).toBe(true);
+    expect(
+      shouldSanitizeGeminiThoughtSignaturesForModel({
         provider: "opencode-go",
         modelId: "google/gemini-2.5-pro-preview",
       }),
@@ -172,6 +185,12 @@ describe("resolveProviderCapabilities", () => {
       shouldDropThinkingBlocksForModel({
         provider: "github-copilot",
         modelId: "claude-3.7-sonnet",
+      }),
+    ).toBe(true);
+    expect(
+      shouldDropThinkingBlocksForModel({
+        provider: "deepinfra",
+        modelId: "anthropic/claude-3.5-sonnet",
       }),
     ).toBe(true);
   });

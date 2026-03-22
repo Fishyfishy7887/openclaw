@@ -655,11 +655,17 @@ export default definePluginEntry({
             let rollbackWarning: string | undefined;
 
             try {
-              newEntry = await db.store({
+              // Use storeRaw to preserve the original memoryId — atomic replace
+              // must keep the same ID so callers' references remain valid after
+              // the operation. db.store() generates a new randomUUID() which
+              // breaks the contract of "replace by ID". Copilot bug ref: #43498.
+              newEntry = await db.storeRaw({
+                id: memoryId,
                 text,
                 vector,
                 importance: resolvedImportance,
                 category: resolvedCategory,
+                createdAt: existing.createdAt,
               });
             } catch (insertErr) {
               // Best-effort rollback: restore the original entry with its

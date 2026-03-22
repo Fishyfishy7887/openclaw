@@ -518,7 +518,9 @@ describe("memory plugin e2e", () => {
 
       expect(result.details.operation).toBe("replaced");
       expect(result.details.old_id).toBe(existingId);
-      expect(result.details.new_id).toBeDefined();
+      // new_id must equal old_id — atomic replace preserves the original memoryId
+      // so callers' references remain valid after the operation.
+      expect(result.details.new_id).toBe(existingId);
       expect(result.details.old_text_preview).toContain("Old memory");
 
       // Verify delete was called for old entry
@@ -540,7 +542,8 @@ describe("memory plugin e2e", () => {
       const auditLine = JSON.parse(auditContent!.trim());
       expect(auditLine.operation).toBe("replaced");
       expect(auditLine.old_id).toBe(existingId);
-      expect(auditLine.new_id).toBeDefined();
+      // new_id in audit log must match old_id — preserve original memoryId
+      expect(auditLine.new_id).toBe(existingId);
       // Content fields (old_text, new_text) are intentionally omitted from
       // the audit log to avoid writing sensitive memory content to plaintext.
       expect(auditLine.old_text).toBeUndefined();

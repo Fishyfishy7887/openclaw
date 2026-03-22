@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -46,6 +46,7 @@ import type {
 import { pluginSdkSubpaths } from "./entrypoints.js";
 
 const ROOT_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const REPO_ROOT = resolve(ROOT_DIR, "..");
 const PLUGIN_SDK_DIR = resolve(ROOT_DIR, "plugin-sdk");
 const requireFromHere = createRequire(import.meta.url);
 const sourceCache = new Map<string, string>();
@@ -58,8 +59,21 @@ const representativeRuntimeSmokeSubpaths = [
   "webhook-ingress",
 ] as const;
 
+function resolvePluginSdkImportTarget(specifier: string): string {
+  const subpath = specifier.replace(/^openclaw\/plugin-sdk\/?/, "") || "index";
+  const builtEntryPath = resolve(REPO_ROOT, "dist", "plugin-sdk", `${subpath}.js`);
+  if (existsSync(builtEntryPath)) {
+    return pathToFileURL(requireFromHere.resolve(specifier)).href;
+  }
+
+  // Some unit-test shards do not run `pnpm build` first. Fall back to the
+  // source entry file so we still verify the curated runtime surface without
+  // depending on prebuilt dist artifacts.
+  return pathToFileURL(resolve(PLUGIN_SDK_DIR, `${subpath}.ts`)).href;
+}
+
 const importResolvedPluginSdkSubpath = async (specifier: string) =>
-  import(pathToFileURL(requireFromHere.resolve(specifier)).href);
+  import(/* @vite-ignore */ resolvePluginSdkImportTarget(specifier));
 
 function readPluginSdkSource(subpath: string): string {
   const file = resolve(PLUGIN_SDK_DIR, `${subpath}.ts`);

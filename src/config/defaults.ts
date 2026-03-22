@@ -96,20 +96,10 @@ function shouldUseOptionsNumCtxAsContextWindow(params: {
   if (params.api === "ollama") {
     return true;
   }
-  const normalizedProviderId = normalizeProviderId(params.providerId);
   const isOllamaCompat = isOllamaCompatProviderConfig({
     providerId: params.providerId,
     providerBaseUrl: params.providerBaseUrl,
   });
-  if (params.api === undefined) {
-    if (normalizedProviderId === "ollama") {
-      return true;
-    }
-    if (!isOllamaCompat) {
-      return false;
-    }
-    return params.providerInjectNumCtxForOpenAICompat !== false;
-  }
   if (params.api !== "openai-completions") {
     return false;
   }

@@ -1,18 +1,31 @@
 import fs from "node:fs";
-import { resolveDefaultAgentId } from "../../agents/agent-scope.js";
+import { resolveAgentWorkspaceDir, resolveDefaultAgentId } from "../../agents/agent-scope.js";
+import { compactEmbeddedPiSession } from "../../agents/pi-embedded-runner/compact.js";
+import {
+  abortEmbeddedPiRun,
+  isEmbeddedPiRunActive,
+  waitForEmbeddedPiRunEnd,
+} from "../../agents/pi-embedded-runner/runs.js";
 import { loadConfig } from "../../config/config.js";
 import {
   loadSessionStore,
   resolveMainSessionKey,
   type SessionEntry,
   updateSessionStore,
+  resolveSessionFilePath,
+  resolveSessionFilePathOptions,
 } from "../../config/sessions.js";
-import { normalizeAgentId, parseAgentSessionKey } from "../../routing/session-key.js";
+import {
+  normalizeAgentId,
+  parseAgentSessionKey,
+  resolveAgentIdFromSessionKey,
+} from "../../routing/session-key.js";
 import { GATEWAY_CLIENT_IDS } from "../protocol/client-info.js";
 import {
   ErrorCodes,
   errorShape,
   validateSessionsCompactParams,
+  validateSessionsCompactSemanticParams,
   validateSessionsDeleteParams,
   validateSessionsListParams,
   validateSessionsPatchParams,
@@ -238,6 +251,72 @@ export const sessionsHandlers: GatewayRequestHandlers = {
     }
 
     const reason = p.reason === "new" ? "new" : "reset";
+
+    // Deferred mode: persist the pending action and execute after the active run ends.
+    if (p.deferred) {
+      const { entry, canonicalKey, storePath } = loadSessionEntry(key);
+      if (!entry?.sessionId) {
+        respond(
+          false,
+          undefined,
+          errorShape(ErrorCodes.INVALID_REQUEST, `Session not found: ${key}`),
+        );
+        return;
+      }
+      const sessionId = entry.sessionId;
+
+      if (isEmbeddedPiRunActive(sessionId)) {
+        // Persist flag so it survives gateway restarts.
+        await updateSessionStore(storePath, (store) => {
+          const e = store[canonicalKey];
+          if (e) {
+            e.pendingAction = { type: "reset", scheduledAt: Date.now() };
+          }
+        });
+        // Fire-and-forget: the reset will happen after the run ends.
+        void waitForEmbeddedPiRunEnd(sessionId, 10 * 60_000).then(async (ended) => {
+          if (!ended) {
+            return;
+          }
+          // Re-read store and verify the pending action is still ours.
+          const cleared = await updateSessionStore(storePath, (store) => {
+            const e = store[canonicalKey];
+            if (!e?.pendingAction || e.pendingAction.type !== "reset") {
+              return false;
+            }
+            delete e.pendingAction;
+            return true;
+          });
+          if (cleared) {
+            await performGatewaySessionReset({
+              key: canonicalKey,
+              reason,
+              commandSource: "gateway:sessions.reset:deferred",
+            });
+          }
+        });
+        respond(
+          true,
+          { status: "scheduled", sessionKey: canonicalKey, action: "reset" },
+          undefined,
+        );
+        return;
+      }
+
+      // No active run — execute immediately (no flag needed).
+      const result = await performGatewaySessionReset({
+        key: canonicalKey,
+        reason,
+        commandSource: "gateway:sessions.reset",
+      });
+      if (!result.ok) {
+        respond(false, undefined, result.error);
+        return;
+      }
+      respond(true, { ok: true, key: result.key, entry: result.entry }, undefined);
+      return;
+    }
+
     const result = await performGatewaySessionReset({
       key,
       reason,
@@ -442,6 +521,127 @@ export const sessionsHandlers: GatewayRequestHandlers = {
         kept: keptLines.length,
       },
       undefined,
+    );
+  },
+  "sessions.compactSemantic": async ({ params, respond }) => {
+    if (
+      !assertValidParams(
+        params,
+        validateSessionsCompactSemanticParams,
+        "sessions.compactSemantic",
+        respond,
+      )
+    ) {
+      return;
+    }
+    const p = params;
+    const key = requireSessionKey(p.key, respond);
+    if (!key) {
+      return;
+    }
+
+    const { entry, canonicalKey, storePath } = loadSessionEntry(key);
+    if (!entry?.sessionId) {
+      respond(
+        false,
+        undefined,
+        errorShape(ErrorCodes.INVALID_REQUEST, `Session not found: ${key}`),
+      );
+      return;
+    }
+    const sessionId = entry.sessionId;
+
+    const cfg = loadConfig();
+    const agentId = resolveAgentIdFromSessionKey(canonicalKey) ?? resolveDefaultAgentId(cfg);
+    const sessionFile = resolveSessionFilePath(
+      sessionId,
+      entry,
+      resolveSessionFilePathOptions({ agentId, storePath }),
+    );
+    const workspaceDir = resolveAgentWorkspaceDir(cfg, agentId);
+
+    const executeCompaction = async (instructions?: string) => {
+      return await compactEmbeddedPiSession({
+        sessionId,
+        sessionKey: canonicalKey,
+        sessionFile,
+        workspaceDir,
+        config: loadConfig(),
+        trigger: "manual",
+        customInstructions: instructions,
+        allowGatewaySubagentBinding: true,
+      });
+    };
+
+    // Deferred mode: persist the pending action and execute after the active run ends.
+    if (p.deferred && isEmbeddedPiRunActive(sessionId)) {
+      await updateSessionStore(storePath, (store) => {
+        const e = store[canonicalKey];
+        if (e) {
+          e.pendingAction = {
+            type: "compact",
+            instructions: p.instructions,
+            scheduledAt: Date.now(),
+          };
+        }
+      });
+      // Fire-and-forget: the compaction will happen after the run ends.
+      void waitForEmbeddedPiRunEnd(sessionId, 10 * 60_000).then(async (ended) => {
+        if (!ended) {
+          return;
+        }
+        const cleared = await updateSessionStore(storePath, (store) => {
+          const e = store[canonicalKey];
+          if (!e?.pendingAction || e.pendingAction.type !== "compact") {
+            return null;
+          }
+          const instructions = e.pendingAction.instructions;
+          delete e.pendingAction;
+          return instructions;
+        });
+        if (cleared !== null) {
+          await executeCompaction(cleared ?? undefined);
+        }
+      });
+      respond(
+        true,
+        { status: "scheduled", sessionKey: canonicalKey, action: "compact" },
+        undefined,
+      );
+      return;
+    }
+
+    // Immediate mode: abort active run (if any) and compact now.
+    if (isEmbeddedPiRunActive(sessionId)) {
+      abortEmbeddedPiRun(sessionId);
+      const ended = await waitForEmbeddedPiRunEnd(sessionId, 15_000);
+      if (!ended) {
+        respond(
+          false,
+          undefined,
+          errorShape(
+            ErrorCodes.UNAVAILABLE,
+            `Session ${key} is still active; try again in a moment or use deferred mode.`,
+          ),
+        );
+        return;
+      }
+    }
+
+    const result = await executeCompaction(p.instructions);
+    respond(
+      true,
+      {
+        ok: result.ok,
+        compacted: result.compacted,
+        ...(result.result?.tokensBefore != null
+          ? { tokensBefore: result.result.tokensBefore }
+          : {}),
+        ...(result.result?.tokensAfter != null ? { tokensAfter: result.result.tokensAfter } : {}),
+      },
+      result.ok
+        ? undefined
+        : errorShape(ErrorCodes.UNAVAILABLE, result.reason ?? "Compaction failed"),
     );
   },
 };

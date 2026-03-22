@@ -464,7 +464,10 @@ export function applyJobResult(
       // so short-interval every-jobs aren't penalised by 2 s.
       const minNext = result.endedAt + MIN_REFIRE_GAP_MS;
       if (naturalNext === undefined) {
-        job.state.nextRunAtMs = minNext;
+        // For cron schedules, fall back to minNext (croner edge cases).
+        // For every-schedules, undefined means a malformed everyMs —
+        // leave unscheduled so a force-run doesn't create a 2 s hot loop.
+        job.state.nextRunAtMs = job.schedule.kind === "cron" ? minNext : undefined;
       } else if (job.schedule.kind === "every" && naturalNext > result.endedAt) {
         job.state.nextRunAtMs = naturalNext;
       } else {

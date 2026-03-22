@@ -26,6 +26,7 @@ import type { AnyAgentTool } from "./pi-tools.types.js";
 import { assertSandboxPath } from "./sandbox-paths.js";
 import type { SandboxFsBridge } from "./sandbox/fs-bridge.js";
 import { sanitizeToolResultImages } from "./tool-images.js";
+import { resolveUserPath } from "../utils.js";
 
 export {
   CLAUDE_PARAM_GROUPS,
@@ -625,7 +626,8 @@ export function createHostWorkspaceWriteTool(root: string, options?: { workspace
   const base = createWriteTool(root, {
     operations: createHostWriteOperations(root, options),
   }) as unknown as AnyAgentTool;
-  return wrapToolParamNormalization(base, CLAUDE_PARAM_GROUPS.write);
+  const normalized = wrapToolParamNormalization(base, CLAUDE_PARAM_GROUPS.write);
+  return wrapHostToolHomeRelativePathResolution(normalized);
 }
 
 export function createHostWorkspaceEditTool(root: string, options?: { workspaceOnly?: boolean }) {
@@ -633,7 +635,8 @@ export function createHostWorkspaceEditTool(root: string, options?: { workspaceO
     operations: createHostEditOperations(root, options),
   }) as unknown as AnyAgentTool;
   const withRecovery = wrapHostEditToolWithPostWriteRecovery(base, root);
-  return wrapToolParamNormalization(withRecovery, CLAUDE_PARAM_GROUPS.edit);
+  const normalized = wrapToolParamNormalization(withRecovery, CLAUDE_PARAM_GROUPS.edit);
+  return wrapHostToolHomeRelativePathResolution(normalized);
 }
 
 export function createOpenClawReadTool(
@@ -826,4 +829,37 @@ function createFsAccessError(code: string, filePath: string): NodeJS.ErrnoExcept
   const error = new Error(`Sandbox FS error (${code}): ${filePath}`) as NodeJS.ErrnoException;
   error.code = code;
   return error;
+}
+
+function normalizeHostHomeRelativeToolParams(
+  params: unknown,
+): Record<string, unknown> | undefined {
+  const normalized =
+    normalizeToolParams(params) ??
+    (params && typeof params === "object" ? { ...(params as Record<string, unknown>) } : undefined);
+  if (!normalized) {
+    return undefined;
+  }
+
+  const filePath = normalized.path;
+  if (typeof filePath !== "string") {
+    return normalized;
+  }
+
+  const trimmed = filePath.trim();
+  if (trimmed === "~" || trimmed.startsWith("~/") || trimmed.startsWith("~\\")) {
+    normalized.path = resolveUserPath(trimmed);
+  }
+
+  return normalized;
+}
+
+function wrapHostToolHomeRelativePathResolution(tool: AnyAgentTool): AnyAgentTool {
+  return {
+    ...tool,
+    execute: async (toolCallId, params, signal, onUpdate) => {
+      const normalized = normalizeHostHomeRelativeToolParams(params);
+      return tool.execute(toolCallId, normalized ?? params, signal, onUpdate);
+    },
+  };
 }

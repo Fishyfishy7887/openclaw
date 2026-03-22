@@ -103,27 +103,38 @@ export function evaluateChannelHealth(
       return { healthy: true, reason: "startup-connect-grace" };
     }
   }
+  const normalizedMode = snapshot.mode?.trim().toLowerCase();
+  if (
+    policy.channelId === "telegram" &&
+    normalizedMode === "polling" &&
+    snapshot.connected !== true
+  ) {
+    return { healthy: false, reason: "disconnected" };
+  }
   if (snapshot.connected === false) {
     return { healthy: false, reason: "disconnected" };
   }
-  // Skip stale-socket check for Telegram (long-polling mode) and any channel
-  // explicitly operating in webhook mode. In these cases, there is no persistent
-  // outgoing socket that can go half-dead, so the lack of incoming events
-  // does not necessarily indicate a connection failure.
-  if (
-    policy.channelId !== "telegram" &&
-    snapshot.mode !== "webhook" &&
+  const lastEventAt =
+    typeof snapshot.lastEventAt === "number" && Number.isFinite(snapshot.lastEventAt)
+      ? snapshot.lastEventAt
+      : null;
+  const shouldCheckStaleSocket =
     snapshot.connected === true &&
-    snapshot.lastEventAt != null
-  ) {
-    if (lastStartAt != null && snapshot.lastEventAt < lastStartAt) {
+    lastEventAt != null &&
+    (policy.channelId === "telegram" ? normalizedMode === "polling" : normalizedMode !== "webhook");
+  // Telegram should only opt into stale-socket checks when the runtime
+  // explicitly reports polling mode. Webhook accounts can inherit stale polling
+  // timestamps during restarts, so treating "mode missing" as polling would
+  // cause healthy webhook listeners to be restarted.
+  if (shouldCheckStaleSocket) {
+    if (lastStartAt != null && lastEventAt < lastStartAt) {
       const lifecycleEventGap = Math.max(0, policy.now - lastStartAt);
       if (lifecycleEventGap <= policy.staleEventThresholdMs) {
         return { healthy: true, reason: "healthy" };
       }
       return { healthy: false, reason: "stale-socket" };
     }
-    const eventAge = policy.now - snapshot.lastEventAt;
+    const eventAge = policy.now - lastEventAt;
     if (eventAge > policy.staleEventThresholdMs) {
       return { healthy: false, reason: "stale-socket" };
     }

@@ -10,7 +10,8 @@ export function isSystemdUnavailableDetail(detail?: string): boolean {
     normalized.includes("systemctl not available") ||
     normalized.includes("not been booted with systemd") ||
     normalized.includes("failed to connect to bus") ||
-    normalized.includes("systemd user services are required")
+    normalized.includes("systemd user services are required") ||
+    normalized.includes("transport endpoint is not connected")
   );
 }
 

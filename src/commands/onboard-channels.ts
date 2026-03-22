@@ -358,10 +358,7 @@ async function maybeConfigureDmPolicies(params: {
 
   for (const policy of dmPolicies) {
     const { accountId, nextPolicy } = await selectPolicy(policy);
-    const current = policy.getCurrent(cfg, accountId);
-    if (nextPolicy !== current) {
-      cfg = policy.setPolicy(cfg, nextPolicy, accountId);
-    }
+    cfg = policy.setPolicy(cfg, nextPolicy, accountId);
     if (nextPolicy === "allowlist" && policy.promptAllowFrom) {
       cfg = await policy.promptAllowFrom({
         cfg,

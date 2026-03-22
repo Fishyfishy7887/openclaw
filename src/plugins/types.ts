@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { AgentMessage } from "@mariozechner/pi-agent-core";
 import type { StreamFn } from "@mariozechner/pi-agent-core";
 import type { Api, Model } from "@mariozechner/pi-ai";
+import type { AgentEventPayload } from "../infra/agent-events.js";
 import type { ModelRegistry } from "@mariozechner/pi-coding-agent";
 import type { Command } from "commander";
 import type {
@@ -1371,6 +1372,22 @@ export type OpenClawPluginApi = {
     builder: import("../memory/prompt-section.js").MemoryPromptSectionBuilder,
   ) => void;
   resolvePath: (input: string) => string;
+  /**
+   * Subscribe to the real-time agent event stream.
+   * Receives all agent events (thinking deltas, tool start/result, assistant text,
+   * lifecycle phases) as they happen. Returns an unsubscribe function.
+   *
+   * For high-frequency events (thinking deltas, assistant text), prefer this over
+   * hooks. For lifecycle moments (tool complete, agent end), prefer `on()` hooks.
+   *
+   * @param listener - Callback invoked for each event.
+   * @param filter - Optional filter. When `sessionKey` is provided, only events
+   *   matching that session are delivered. Omit for the global firehose.
+   */
+  onAgentEvent: (
+    listener: (evt: AgentEventPayload) => void,
+    filter?: { sessionKey?: string },
+  ) => () => void;
   /** Register a lifecycle hook handler */
   on: <K extends PluginHookName>(
     hookName: K,
@@ -1420,6 +1437,8 @@ export type PluginHookName =
   | "subagent_delivery_target"
   | "subagent_spawned"
   | "subagent_ended"
+  | "thinking_start"
+  | "thinking_end"
   | "gateway_start"
   | "gateway_stop";
 
@@ -1447,6 +1466,8 @@ export const PLUGIN_HOOK_NAMES = [
   "subagent_delivery_target",
   "subagent_spawned",
   "subagent_ended",
+  "thinking_start",
+  "thinking_end",
   "gateway_start",
   "gateway_stop",
 ] as const satisfies readonly PluginHookName[];
@@ -1602,6 +1623,16 @@ export type PluginHookAgentEndEvent = {
   success: boolean;
   error?: string;
   durationMs?: number;
+  /** Token usage totals for this agent run. */
+  tokenUsage?: {
+    input: number;
+    output: number;
+    cacheRead: number;
+    cacheWrite: number;
+    total: number;
+  };
+  /** Number of tool calls made during this agent run. */
+  toolCallCount?: number;
 };
 
 // Compaction hooks
@@ -1894,6 +1925,22 @@ export type PluginHookGatewayStopEvent = {
   reason?: string;
 };
 
+// thinking_start hook
+export type PluginHookThinkingStartEvent = {
+  /** Stable run identifier for this agent invocation. */
+  runId?: string;
+};
+
+// thinking_end hook
+export type PluginHookThinkingEndEvent = {
+  /** Stable run identifier for this agent invocation. */
+  runId?: string;
+  /** Full thinking/reasoning text. */
+  text?: string;
+  /** Duration of the thinking phase in milliseconds. */
+  durationMs?: number;
+};
+
 // Hook handler types mapped by hook name
 export type PluginHookHandlerMap = {
   before_model_resolve: (
@@ -1995,6 +2042,14 @@ export type PluginHookHandlerMap = {
   gateway_stop: (
     event: PluginHookGatewayStopEvent,
     ctx: PluginHookGatewayContext,
+  ) => Promise<void> | void;
+  thinking_start: (
+    event: PluginHookThinkingStartEvent,
+    ctx: PluginHookAgentContext,
+  ) => Promise<void> | void;
+  thinking_end: (
+    event: PluginHookThinkingEndEvent,
+    ctx: PluginHookAgentContext,
   ) => Promise<void> | void;
 };
 

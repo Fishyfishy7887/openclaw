@@ -2,6 +2,7 @@ import path from "node:path";
 import type { AnyAgentTool } from "../agents/tools/common.js";
 import type { ChannelPlugin } from "../channels/plugins/types.js";
 import { registerContextEngineForOwner } from "../context-engine/registry.js";
+import { onAgentEvent, getAgentRunContext, type AgentEventPayload } from "../infra/agent-events.js";
 import type {
   GatewayRequestHandler,
   GatewayRequestHandlers,
@@ -996,6 +997,27 @@ export function createPluginRegistry(registryParams: PluginRegistryParams) {
         registerMemoryPromptSection(builder);
       },
       resolvePath: (input: string) => resolveUserPath(input),
+      onAgentEvent: registrationMode === "full"
+        ? (listener: (evt: AgentEventPayload) => void, filter?: { sessionKey?: string }) => {
+            if (!filter?.sessionKey) {
+              return onAgentEvent(listener);
+            }
+            const sk = filter.sessionKey;
+            return onAgentEvent((evt) => {
+              // Check evt.sessionKey first (available for webchat/control-UI runs),
+              // then fall back to the run context registry for channel plugin runs
+              // where emitAgentEvent() clears sessionKey for non-control-UI sessions.
+              if (evt.sessionKey === sk) {
+                listener(evt);
+              } else if (!evt.sessionKey) {
+                const ctx = getAgentRunContext(evt.runId);
+                if (ctx?.sessionKey === sk) {
+                  listener(evt);
+                }
+              }
+            });
+          }
+        : () => () => {},
       on: (hookName, handler, opts) =>
         registrationMode === "full"
           ? registerTypedHook(record, hookName, handler, opts, params.hookPolicy)

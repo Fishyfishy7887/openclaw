@@ -1,3 +1,4 @@
+import type { SessionBindingRecord } from "openclaw/plugin-sdk/conversation-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPluginRuntimeMock } from "../../../test/helpers/extensions/plugin-runtime-mock.js";
 import { createRuntimeEnv } from "../../../test/helpers/extensions/runtime-env.js";
@@ -6,18 +7,13 @@ import { monitorSingleAccount } from "./monitor.account.js";
 import { setFeishuRuntime } from "./runtime.js";
 import type { ResolvedFeishuAccount } from "./types.js";
 
-type BoundConversation = {
-  bindingId: string;
-  targetSessionKey: string;
-};
-
 const createEventDispatcherMock = vi.hoisted(() => vi.fn());
 const monitorWebSocketMock = vi.hoisted(() => vi.fn(async () => {}));
 const monitorWebhookMock = vi.hoisted(() => vi.fn(async () => {}));
 const createFeishuThreadBindingManagerMock = vi.hoisted(() => vi.fn(() => ({ stop: vi.fn() })));
 const createFeishuReplyDispatcherMock = vi.hoisted(() => vi.fn());
 const resolveBoundConversationMock = vi.hoisted(() =>
-  vi.fn<() => BoundConversation | null>(() => null),
+  vi.fn<() => SessionBindingRecord | null>(() => null),
 );
 const touchBindingMock = vi.hoisted(() => vi.fn());
 const resolveAgentRouteMock = vi.hoisted(() => vi.fn());
@@ -200,6 +196,15 @@ describe("Feishu bot-menu lifecycle", () => {
     resolveBoundConversationMock.mockImplementation(() => ({
       bindingId: "binding-menu",
       targetSessionKey: "agent:bound-agent:feishu:direct:ou_user1",
+      targetKind: "session",
+      conversation: {
+        channel: "feishu",
+        accountId: "acct-menu",
+        conversationId: "p2p:ou_user1",
+      },
+      status: "active",
+      boundAt: 1_710_000_000_000,
+      metadata: {},
     }));
 
     resolveAgentRouteMock.mockReturnValue({

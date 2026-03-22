@@ -80,23 +80,33 @@ sessionState.sock = sock;
 
 vi.mock("openclaw/plugin-sdk/media-runtime", async (importOriginal) => {
   const actual = await importOriginal<typeof import("openclaw/plugin-sdk/media-runtime")>();
-  return {
-    ...actual,
-    saveMediaBuffer: vi.fn().mockResolvedValue({
+  const mockModule = Object.create(null) as Record<string, unknown>;
+  Object.defineProperties(mockModule, Object.getOwnPropertyDescriptors(actual));
+  Object.defineProperty(mockModule, "saveMediaBuffer", {
+    configurable: true,
+    enumerable: true,
+    writable: true,
+    value: vi.fn().mockResolvedValue({
       id: "mid",
       path: "/tmp/mid",
       size: 1,
       contentType: "image/jpeg",
     }),
-  };
+  });
+  return mockModule;
 });
 
 vi.mock("openclaw/plugin-sdk/config-runtime", async (importOriginal) => {
   const actual = await importOriginal<typeof import("openclaw/plugin-sdk/config-runtime")>();
-  return {
-    ...actual,
-    loadConfig: () => mockLoadConfig(),
-  };
+  const mockModule = Object.create(null) as Record<string, unknown>;
+  Object.defineProperties(mockModule, Object.getOwnPropertyDescriptors(actual));
+  Object.defineProperty(mockModule, "loadConfig", {
+    configurable: true,
+    enumerable: true,
+    writable: true,
+    value: () => mockLoadConfig(),
+  });
+  return mockModule;
 });
 
 vi.mock("openclaw/plugin-sdk/conversation-runtime", async (importOriginal) => {

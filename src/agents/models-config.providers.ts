@@ -4,6 +4,10 @@ import {
   QIANFAN_DEFAULT_MODEL_ID,
 } from "../../extensions/qianfan/provider-catalog.js";
 import { XIAOMI_DEFAULT_MODEL_ID } from "../../extensions/xiaomi/provider-catalog.js";
+import {
+  buildGigachatModelDefinition,
+  GIGACHAT_BASE_URL,
+} from "../commands/onboard-auth.models.js";
 import type { OpenClawConfig } from "../config/config.js";
 import { coerceSecretRef, resolveSecretInputRef } from "../config/types.secrets.js";
 import { isRecord } from "../utils.js";
@@ -11,6 +15,10 @@ import { normalizeOptionalSecretInput } from "../utils/normalize-secret-input.js
 import { hasAnthropicVertexAvailableAuth } from "./anthropic-vertex-provider.js";
 import { ensureAuthProfileStore, listProfilesForProvider } from "./auth-profiles.js";
 import { discoverBedrockModels } from "./bedrock-discovery.js";
+import {
+  resolveImplicitGigachatBaseUrl,
+  resolveGigachatAuthProfileMetadata,
+} from "./gigachat-auth.js";
 import { normalizeGoogleModelId, normalizeXaiModelId } from "./model-id-normalization.js";
 import { resolveOllamaApiBase } from "./models-config.providers.discovery.js";
 export { buildKimiCodingProvider } from "../../extensions/kimi-coding/provider-catalog.js";
@@ -45,6 +53,7 @@ import {
 import { resolveAwsSdkEnvVarName, resolveEnvApiKey } from "./model-auth.js";
 export { resolveOllamaApiBase } from "./models-config.providers.discovery.js";
 export { normalizeGoogleModelId, normalizeXaiModelId };
+export { resolveImplicitGigachatBaseUrl } from "./gigachat-auth.js";
 
 type ModelsConfig = NonNullable<OpenClawConfig["models"]>;
 export type ProviderConfig = NonNullable<ModelsConfig["providers"]>[string];
@@ -84,6 +93,15 @@ function normalizeProviderBaseUrl(baseUrl: string | undefined): string {
   } catch {
     return trimmed.replace(/\/+$/, "").toLowerCase();
   }
+}
+
+function buildGigachatProvider(params: { apiKey?: string; baseUrl?: string }): ProviderConfig {
+  return {
+    baseUrl: params.baseUrl?.trim() || GIGACHAT_BASE_URL,
+    api: "openai-completions",
+    ...(params.apiKey ? { apiKey: params.apiKey } : {}),
+    models: [buildGigachatModelDefinition()],
+  } satisfies ProviderConfig;
 }
 
 function withStreamingUsageCompat(provider: ProviderConfig): ProviderConfig {
@@ -699,6 +717,28 @@ async function resolvePluginImplicitProviders(
   return Object.keys(discovered).length > 0 ? discovered : undefined;
 }
 
+function resolveImplicitGigachatProvider(ctx: ImplicitProviderContext): ProviderConfig | null {
+  const auth = ctx.resolveProviderAuth("gigachat");
+  if (!auth.apiKey) {
+    return null;
+  }
+  const metadata = resolveGigachatAuthProfileMetadata(ctx.authStore, auth.profileId, {
+    // Env-backed GIGACHAT_CREDENTIALS has no profile id, so do not inherit
+    // stale auth-mode metadata from a stored default profile.
+    allowDefaultProfileFallback: Boolean(auth.profileId?.trim()),
+  });
+
+  return buildGigachatProvider({
+    apiKey: auth.apiKey,
+    baseUrl: resolveImplicitGigachatBaseUrl({
+      envBaseUrl: ctx.env.GIGACHAT_BASE_URL,
+      metadata,
+      apiKey: auth.discoveryApiKey ?? auth.apiKey,
+      authProfileId: auth.profileId,
+    }),
+  });
+}
+
 export async function resolveImplicitProviders(
   params: ImplicitProviderParams,
 ): Promise<ModelsConfig["providers"]> {
@@ -797,6 +837,11 @@ export async function resolveImplicitProviders(
   mergeImplicitProviderSet(providers, await resolvePluginImplicitProviders(context, "profile"));
   mergeImplicitProviderSet(providers, await resolvePluginImplicitProviders(context, "paired"));
   mergeImplicitProviderSet(providers, await resolvePluginImplicitProviders(context, "late"));
+
+  const implicitGigachat = resolveImplicitGigachatProvider(context);
+  if (implicitGigachat) {
+    providers.gigachat = implicitGigachat;
+  }
 
   const implicitBedrock = await resolveImplicitBedrockProvider({
     agentDir: params.agentDir,

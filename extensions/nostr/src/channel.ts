@@ -2,10 +2,11 @@ import {
   createScopedDmSecurityResolver,
   createTopLevelChannelConfigAdapter,
 } from "openclaw/plugin-sdk/channel-config-helpers";
+import { attachChannelToResult } from "openclaw/plugin-sdk/channel-send-result";
 import {
   buildPassiveChannelStatusSummary,
   buildTrafficStatusSummary,
-} from "../../shared/channel-status-summary.js";
+} from "openclaw/plugin-sdk/extension-shared";
 import {
   buildChannelConfigSchema,
   collectStatusIssuesFromLastError,
@@ -44,7 +45,7 @@ const resolveNostrDmPolicy = createScopedDmSecurityResolver<ResolvedNostrAccount
   approveHint: formatPairingApproveHint("nostr"),
   normalizeEntry: (raw) => {
     try {
-      return normalizePubkey(raw.replace(/^nostr:/i, "").trim());
+      return normalizePubkey(raw.trim().replace(/^nostr:/i, ""));
     } catch {
       return raw.trim();
     }
@@ -120,9 +121,9 @@ export const nostrPlugin: ChannelPlugin<ResolvedNostrAccount> = {
     idLabel: "nostrPubkey",
     normalizeAllowEntry: (entry) => {
       try {
-        return normalizePubkey(entry.replace(/^nostr:/i, ""));
+        return normalizePubkey(entry.trim().replace(/^nostr:/i, ""));
       } catch {
-        return entry;
+        return entry.trim();
       }
     },
     notifyApproval: async ({ id }) => {
@@ -141,7 +142,7 @@ export const nostrPlugin: ChannelPlugin<ResolvedNostrAccount> = {
   messaging: {
     normalizeTarget: (target) => {
       // Strip nostr: prefix if present
-      const cleaned = target.replace(/^nostr:/i, "").trim();
+      const cleaned = target.trim().replace(/^nostr:/i, "");
       try {
         return normalizePubkey(cleaned);
       } catch {
@@ -176,11 +177,10 @@ export const nostrPlugin: ChannelPlugin<ResolvedNostrAccount> = {
       const message = core.channel.text.convertMarkdownTables(text ?? "", tableMode);
       const normalizedTo = normalizePubkey(to);
       await bus.sendDm(normalizedTo, message);
-      return {
-        channel: "nostr" as const,
+      return attachChannelToResult("nostr", {
         to: normalizedTo,
         messageId: `nostr-${Date.now()}`,
-      };
+      });
     },
   },
 

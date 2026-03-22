@@ -336,6 +336,7 @@ export function resolveProfile(
       color: profile.color,
       driver,
       attachOnly: true,
+      executablePath: undefined,
     };
   }
 

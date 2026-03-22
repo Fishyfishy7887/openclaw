@@ -23,6 +23,7 @@ import type { MSTeamsMonitorLogger } from "./monitor-types.js";
 import { withRevokedProxyFallback } from "./revoked-context.js";
 import { getMSTeamsRuntime } from "./runtime.js";
 import type { MSTeamsTurnContext } from "./sdk-types.js";
+import { TeamsHttpStream } from "./streaming-message.js";
 
 export function createMSTeamsReplyDispatcher(params: {
   cfg: OpenClawConfig;
@@ -44,33 +45,46 @@ export function createMSTeamsReplyDispatcher(params: {
 }) {
   const core = getMSTeamsRuntime();
 
+  // Determine conversation type to decide typing vs streaming behavior:
+  // - personal (1:1): typing bubble + streaming (typing shows immediately,
+  //   streaming takes over once tokens arrive)
+  // - groupChat: typing bubble only, no streaming
+  // - channel: neither (Teams doesn't support typing or streaming in channels)
+  const conversationType = params.conversationRef.conversation?.conversationType?.toLowerCase();
+  const isPersonal = conversationType === "personal";
+  const isGroupChat = conversationType === "groupchat";
+  const isChannel = conversationType === "channel";
+
   /**
    * Send a typing indicator.
-   *
-   * First tries the live turn context (cheapest path).  When the context has
-   * been revoked (debounced messages) we fall back to proactive messaging via
-   * the stored conversation reference so the user still sees the "…" bubble.
+   * Sent for personal and group chats so users see immediate feedback.
+   * Channels don't support typing indicators.
    */
-  const sendTypingIndicator = async () => {
-    await withRevokedProxyFallback({
-      run: async () => {
-        await params.context.sendActivity({ type: "typing" });
-      },
-      onRevoked: async () => {
-        const baseRef = buildConversationReference(params.conversationRef);
-        await params.adapter.continueConversation(
-          params.appId,
-          { ...baseRef, activityId: undefined },
-          async (ctx) => {
-            await ctx.sendActivity({ type: "typing" });
-          },
-        );
-      },
-      onRevokedLog: () => {
-        params.log.debug?.("turn context revoked, sending typing via proactive messaging");
-      },
-    });
-  };
+  const sendTypingIndicator =
+    isPersonal || isGroupChat
+      ? async () => {
+          await withRevokedProxyFallback({
+            run: async () => {
+              await params.context.sendActivity({ type: "typing" });
+            },
+            onRevoked: async () => {
+              const baseRef = buildConversationReference(params.conversationRef);
+              await params.adapter.continueConversation(
+                params.appId,
+                { ...baseRef, activityId: undefined },
+                async (ctx) => {
+                  await ctx.sendActivity({ type: "typing" });
+                },
+              );
+            },
+            onRevokedLog: () => {
+              params.log.debug?.("turn context revoked, sending typing via proactive messaging");
+            },
+          });
+        }
+      : async () => {
+          // No-op for channels (not supported)
+        };
 
   const { onModelSelected, typingCallbacks, ...replyPipeline } = createChannelReplyPipeline({
     cfg: params.cfg,
@@ -90,70 +104,127 @@ export function createMSTeamsReplyDispatcher(params: {
     },
   });
   const chunkMode = core.channel.text.resolveChunkMode(params.cfg, "msteams");
+  const feedbackLoopEnabled = params.cfg.channels?.msteams?.feedbackEnabled !== false;
 
-  const { dispatcher, replyOptions, markDispatchIdle } =
-    core.channel.reply.createReplyDispatcherWithTyping({
-      ...replyPipeline,
-      humanDelay: core.channel.reply.resolveHumanDelayConfig(params.cfg, params.agentId),
-      typingCallbacks,
-      deliver: async (payload) => {
-        const tableMode = core.channel.text.resolveMarkdownTableMode({
-          cfg: params.cfg,
-          channel: "msteams",
-        });
-        const messages = renderReplyPayloadsToMessages([payload], {
-          textChunkLimit: params.textLimit,
-          chunkText: true,
-          mediaMode: "split",
-          tableMode,
-          chunkMode,
-        });
-        const mediaMaxBytes = resolveChannelMediaMaxBytes({
-          cfg: params.cfg,
-          resolveChannelLimitMb: ({ cfg }) => cfg.channels?.msteams?.mediaMaxMb,
-        });
-        const ids = await sendMSTeamsMessages({
-          replyStyle: params.replyStyle,
-          adapter: params.adapter,
-          appId: params.appId,
-          conversationRef: params.conversationRef,
-          context: params.context,
-          messages,
-          // Enable default retry/backoff for throttling/transient failures.
-          retry: {},
-          onRetry: (event) => {
-            params.log.debug?.("retrying send", {
-              replyStyle: params.replyStyle,
-              ...event,
-            });
-          },
-          tokenProvider: params.tokenProvider,
-          sharePointSiteId: params.sharePointSiteId,
-          mediaMaxBytes,
-        });
-        if (ids.length > 0) {
-          params.onSentMessageIds?.(ids);
-        }
-      },
-      onError: (err, info) => {
-        const errMsg = formatUnknownError(err);
-        const classification = classifyMSTeamsSendError(err);
-        const hint = formatMSTeamsSendErrorHint(classification);
-        params.runtime.error?.(
-          `msteams ${info.kind} reply failed: ${errMsg}${hint ? ` (${hint})` : ""}`,
-        );
-        params.log.error("reply failed", {
-          kind: info.kind,
-          error: errMsg,
-          classification,
-          hint,
-        });
+  let stream: TeamsHttpStream | undefined;
+  // Track whether onPartialReply was ever called — if so, the stream
+  // owns the text delivery and deliver should skip text payloads.
+  let streamReceivedTokens = false;
+
+  if (isPersonal) {
+    stream = new TeamsHttpStream({
+      sendActivity: (activity) => params.context.sendActivity(activity),
+      feedbackLoopEnabled,
+      onError: (err) => {
+        params.log.debug?.(`stream error: ${err instanceof Error ? err.message : String(err)}`);
       },
     });
+  }
+
+  const {
+    dispatcher,
+    replyOptions,
+    markDispatchIdle: coreMarkDispatchIdle,
+  } = core.channel.reply.createReplyDispatcherWithTyping({
+    ...replyPipeline,
+    humanDelay: core.channel.reply.resolveHumanDelayConfig(params.cfg, params.agentId),
+    typingCallbacks,
+    deliver: async (payload) => {
+      // When streaming received tokens AND hasn't failed, skip text delivery —
+      // finalize() handles the final message. If streaming failed (>4000 chars),
+      // fall through so deliver sends the complete response.
+      // For payloads with media, strip the text and send media only.
+      if (stream && streamReceivedTokens && stream.hasContent) {
+        const hasMedia = Boolean(payload.mediaUrl || payload.mediaUrls?.length);
+        if (!hasMedia) {
+          return;
+        }
+        payload = { ...payload, text: undefined };
+      }
+
+      // Standard path: send as discrete messages
+      const tableMode = core.channel.text.resolveMarkdownTableMode({
+        cfg: params.cfg,
+        channel: "msteams",
+      });
+      const messages = renderReplyPayloadsToMessages([payload], {
+        textChunkLimit: params.textLimit,
+        chunkText: true,
+        mediaMode: "split",
+        tableMode,
+        chunkMode,
+      });
+      const mediaMaxBytes = resolveChannelMediaMaxBytes({
+        cfg: params.cfg,
+        resolveChannelLimitMb: ({ cfg }) => cfg.channels?.msteams?.mediaMaxMb,
+      });
+      const ids = await sendMSTeamsMessages({
+        replyStyle: params.replyStyle,
+        adapter: params.adapter,
+        appId: params.appId,
+        conversationRef: params.conversationRef,
+        context: params.context,
+        messages,
+        retry: {},
+        onRetry: (event) => {
+          params.log.debug?.("retrying send", {
+            replyStyle: params.replyStyle,
+            ...event,
+          });
+        },
+        tokenProvider: params.tokenProvider,
+        sharePointSiteId: params.sharePointSiteId,
+        mediaMaxBytes,
+        feedbackLoopEnabled,
+      });
+      if (ids.length > 0) {
+        params.onSentMessageIds?.(ids);
+      }
+    },
+    onError: (err, info) => {
+      const errMsg = formatUnknownError(err);
+      const classification = classifyMSTeamsSendError(err);
+      const hint = formatMSTeamsSendErrorHint(classification);
+      params.runtime.error?.(
+        `msteams ${info.kind} reply failed: ${errMsg}${hint ? ` (${hint})` : ""}`,
+      );
+      params.log.error("reply failed", {
+        kind: info.kind,
+        error: errMsg,
+        classification,
+        hint,
+      });
+    },
+  });
+
+  // Wrap markDispatchIdle to finalize the stream
+  const markDispatchIdle = () => {
+    coreMarkDispatchIdle();
+    if (stream) {
+      stream.finalize().catch((err) => {
+        params.log.debug?.("stream finalize failed", { error: String(err) });
+      });
+    }
+  };
+
+  // Build reply options with onPartialReply for streaming.
+  // Send the informative update on the first token (not eagerly at stream creation)
+  // so it only appears when the LLM is actually generating text — not when the
+  // agent uses a tool (e.g. sends an adaptive card) without streaming.
+  const streamingReplyOptions = stream
+    ? {
+        onPartialReply: (payload: { text?: string }) => {
+          if (payload.text) {
+            streamReceivedTokens = true;
+            stream!.update(payload.text);
+          }
+        },
+      }
+    : {};
 
   return {
     dispatcher,
-    replyOptions: { ...replyOptions, onModelSelected },
+    replyOptions: { ...replyOptions, ...streamingReplyOptions, onModelSelected },
     markDispatchIdle,
   };
 }

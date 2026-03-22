@@ -1099,6 +1099,7 @@
                     "pages": [
                       "tools/web",
                       "tools/brave-search",
+                      "tools/brightdata",
                       "tools/firecrawl",
                       "tools/perplexity-search",
                       "tools/tavily"

@@ -1,4 +1,5 @@
 import bravePlugin from "../extensions/brave/index.js";
+import brightdataPlugin from "../extensions/brightdata/index.js";
 import firecrawlPlugin from "../extensions/firecrawl/index.js";
 import googlePlugin from "../extensions/google/index.js";
 import moonshotPlugin from "../extensions/moonshot/index.js";
@@ -21,6 +22,12 @@ export const bundledWebSearchPluginRegistrations: ReadonlyArray<{
       return bravePlugin;
     },
     credentialValue: "BSA-test",
+  },
+  {
+    get plugin() {
+      return brightdataPlugin;
+    },
+    credentialValue: "brd-test",
   },
   {
     get plugin() {

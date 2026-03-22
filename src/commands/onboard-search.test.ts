@@ -199,6 +199,22 @@ describe("setupSearch", () => {
     expect(readFirecrawlPluginApiKey(result)).toBe("fc-disabled-key");
   });
 
+  it("sets provider and key for brightdata and enables the plugin", async () => {
+    const cfg: OpenClawConfig = {};
+    const { prompter } = createPrompter({
+      selectValue: "brightdata",
+      textValue: "brd-test-key",
+    });
+    const result = await setupSearch(cfg, runtime, prompter);
+    expect(result.tools?.web?.search?.provider).toBe("brightdata");
+    expect(result.tools?.web?.search?.enabled).toBe(true);
+    expect(
+      (result.tools?.web?.search as { brightdata?: { apiKey?: unknown } } | undefined)?.brightdata
+        ?.apiKey,
+    ).toBe("brd-test-key");
+    expect(result.plugins?.entries?.brightdata?.enabled).toBe(true);
+  });
+
   it("sets provider and key for grok", async () => {
     const cfg: OpenClawConfig = {};
     const { prompter } = createPrompter({
@@ -555,9 +571,9 @@ describe("setupSearch", () => {
     expect(pluginWebSearchApiKey(result, "brave")).toBe("BSA-plain");
   });
 
-  it("exports all 7 providers in SEARCH_PROVIDER_OPTIONS", () => {
+  it("exports all 8 providers in SEARCH_PROVIDER_OPTIONS", () => {
     const values = SEARCH_PROVIDER_OPTIONS.map((e) => e.id);
-    expect(SEARCH_PROVIDER_OPTIONS).toHaveLength(7);
+    expect(SEARCH_PROVIDER_OPTIONS).toHaveLength(8);
     expect(values).toEqual([
       "brave",
       "gemini",
@@ -565,6 +581,7 @@ describe("setupSearch", () => {
       "kimi",
       "perplexity",
       "firecrawl",
+      "brightdata",
       "tavily",
     ]);
   });

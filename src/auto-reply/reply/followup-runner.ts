@@ -424,10 +424,6 @@ export function createFollowupRunner(params: {
       });
       const finalPayloads = suppressMessagingToolReplies ? [] : mediaFilteredPayloads;
 
-      if (finalPayloads.length === 0) {
-        return;
-      }
-
       if (autoCompactionCount > 0) {
         const count = await incrementRunCompactionCount({
           sessionEntry: activeSessionEntry,
@@ -445,6 +441,10 @@ export function createFollowupRunner(params: {
             isCompactionNotice: true,
           });
         }
+      }
+
+      if (finalPayloads.length === 0) {
+        return;
       }
 
       await sendFollowupPayloads(finalPayloads, queued);

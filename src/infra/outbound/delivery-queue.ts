@@ -175,7 +175,7 @@ export async function failDelivery(id: string, error: string, stateDir?: string)
   if (!normalized) {
     throw new Error(`Invalid queued delivery entry: ${id}`);
   }
-  const { entry } = normalizeLegacyQueuedDeliveryEntry(normalized);
+  const entry = normalized;
   entry.retryCount = asRetryCount(entry.retryCount) + 1;
   entry.lastAttemptAt = Date.now();
   entry.lastError = error;
@@ -324,9 +324,10 @@ function normalizeQueuedDelivery(raw: unknown, fallbackId: string): QueuedDelive
   const id = asTrimmedString(record.id) ?? fallbackId;
   const channel = asTrimmedString(record.channel);
   const to = asTrimmedString(record.to) ?? asTrimmedString(record.target);
+  const normalizedPayloads = asReplyPayloads(record.payloads);
   const payloads =
-    asReplyPayloads(record.payloads).length > 0
-      ? asReplyPayloads(record.payloads)
+    normalizedPayloads.length > 0
+      ? normalizedPayloads
       : record.payload && typeof record.payload === "object"
         ? ([record.payload] as ReplyPayload[])
         : [];

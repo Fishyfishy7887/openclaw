@@ -390,6 +390,8 @@ export const OpenClawSchema = z
                   .optional(),
                 attachOnly: z.boolean().optional(),
                 color: HexColorSchema,
+                headless: z.boolean().optional(),
+                executablePath: z.string().optional(),
               })
               .strict()
               .refine(

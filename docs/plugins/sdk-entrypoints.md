@@ -43,7 +43,7 @@ export default definePluginEntry({
 });
 ```
 
-### Channel entry options
+### Plugin Entry Options
 
 | Field          | Type                                                             | Required | Default             |
 | -------------- | ---------------------------------------------------------------- | -------- | ------------------- |
@@ -81,7 +81,7 @@ export default defineChannelPluginEntry({
 });
 ```
 
-### Options
+### Channel Entry Options
 
 | Field          | Type                                                             | Required | Default             |
 | -------------- | ---------------------------------------------------------------- | -------- | ------------------- |

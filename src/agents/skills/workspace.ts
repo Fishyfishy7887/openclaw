@@ -356,7 +356,7 @@ function loadSkillEntries(
     const childDirs = listChildDirectories(baseDir);
     const suspicious = childDirs.length > limits.maxCandidatesPerRoot;
 
-    const maxCandidates = Math.max(0, limits.maxSkillsLoadedPerSource);
+    const maxCandidates = Math.max(0, limits.maxCandidatesPerRoot);
     const limitedChildren = childDirs.slice().sort().slice(0, maxCandidates);
 
     if (suspicious) {
@@ -365,13 +365,6 @@ function loadSkillEntries(
         baseDir,
         childDirCount: childDirs.length,
         maxCandidatesPerRoot: limits.maxCandidatesPerRoot,
-        maxSkillsLoadedPerSource: limits.maxSkillsLoadedPerSource,
-      });
-    } else if (childDirs.length > maxCandidates) {
-      skillsLogger.warn("Skills root has many entries, truncating discovery.", {
-        dir: params.dir,
-        baseDir,
-        childDirCount: childDirs.length,
         maxSkillsLoadedPerSource: limits.maxSkillsLoadedPerSource,
       });
     }

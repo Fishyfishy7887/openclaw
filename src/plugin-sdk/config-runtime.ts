@@ -7,6 +7,7 @@ export {
   readConfigFileSnapshotForWrite,
   writeConfigFile,
 } from "../config/io.js";
+export { resolveChannelModelOverride } from "../channels/model-overrides.js";
 export { resolveMarkdownTableMode } from "../config/markdown-tables.js";
 export {
   resolveChannelGroupPolicy,

@@ -7,6 +7,7 @@ type SessionStoreCacheEntry = {
   mtimeMs?: number;
   sizeBytes?: number;
   serialized?: string;
+  versionToken?: string;
 };
 
 const SESSION_STORE_CACHE = new Map<string, SessionStoreCacheEntry>();
@@ -43,6 +44,7 @@ export function readSessionStoreCache(params: {
   ttlMs: number;
   mtimeMs?: number;
   sizeBytes?: number;
+  versionToken?: string;
 }): Record<string, SessionEntry> | null {
   const cached = SESSION_STORE_CACHE.get(params.storePath);
   if (!cached) {
@@ -57,6 +59,10 @@ export function readSessionStoreCache(params: {
     invalidateSessionStoreCache(params.storePath);
     return null;
   }
+  if (params.versionToken !== cached.versionToken) {
+    invalidateSessionStoreCache(params.storePath);
+    return null;
+  }
   return structuredClone(cached.store);
 }
 
@@ -66,6 +72,7 @@ export function writeSessionStoreCache(params: {
   mtimeMs?: number;
   sizeBytes?: number;
   serialized?: string;
+  versionToken?: string;
 }): void {
   SESSION_STORE_CACHE.set(params.storePath, {
     store: structuredClone(params.store),
@@ -74,6 +81,7 @@ export function writeSessionStoreCache(params: {
     mtimeMs: params.mtimeMs,
     sizeBytes: params.sizeBytes,
     serialized: params.serialized,
+    versionToken: params.versionToken,
   });
   if (params.serialized !== undefined) {
     SESSION_STORE_SERIALIZED_CACHE.set(params.storePath, params.serialized);

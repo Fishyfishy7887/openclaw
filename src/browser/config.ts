@@ -338,6 +338,8 @@ export function resolveProfile(
       color: profile.color,
       driver,
       attachOnly: true,
+      headless: undefined,
+      executablePath: undefined,
     };
   }
 

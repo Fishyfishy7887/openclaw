@@ -198,6 +198,30 @@ describe("applyModelDefaults", () => {
     expect(model?.contextWindow).toBe(65536);
   });
 
+  it("uses num_ctx as contextWindow for native Ollama models when api is omitted", () => {
+    const cfg = {
+      models: {
+        providers: {
+          ollama: {
+            baseUrl: "http://127.0.0.1:11434",
+            models: [
+              {
+                id: "qwen3.5:9b",
+                name: "Qwen 3.5 9B",
+                options: { num_ctx: 65536 },
+              },
+            ],
+          },
+        },
+      },
+    } as unknown as OpenClawConfig;
+
+    const next = applyModelDefaults(cfg);
+    const model = next.models?.providers?.ollama?.models?.[0];
+
+    expect(model?.contextWindow).toBe(65536);
+  });
+
   it("uses num_ctx as contextWindow for enabled Ollama compat providers", () => {
     const cfg = {
       models: {
@@ -223,6 +247,30 @@ describe("applyModelDefaults", () => {
     expect(model?.contextWindow).toBe(49152);
   });
 
+  it("uses num_ctx as contextWindow for enabled Ollama compat providers when api is omitted", () => {
+    const cfg = {
+      models: {
+        providers: {
+          "my-ollama": {
+            baseUrl: "http://192.168.1.50:11434/v1",
+            models: [
+              {
+                id: "qwen3.5:9b",
+                name: "Qwen 3.5 9B",
+                options: { num_ctx: 49152 },
+              },
+            ],
+          },
+        },
+      },
+    } as unknown as OpenClawConfig;
+
+    const next = applyModelDefaults(cfg);
+    const model = next.models?.providers?.["my-ollama"]?.models?.[0];
+
+    expect(model?.contextWindow).toBe(49152);
+  });
+
   it("does not use num_ctx as contextWindow when Ollama compat injection is disabled", () => {
     const cfg = {
       models: {
@@ -230,6 +278,31 @@ describe("applyModelDefaults", () => {
           "my-ollama": {
             baseUrl: "http://192.168.1.50:11434/v1",
             api: "openai-completions",
+            injectNumCtxForOpenAICompat: false,
+            models: [
+              {
+                id: "qwen3.5:9b",
+                name: "Qwen 3.5 9B",
+                options: { num_ctx: 49152 },
+              },
+            ],
+          },
+        },
+      },
+    } as unknown as OpenClawConfig;
+
+    const next = applyModelDefaults(cfg);
+    const model = next.models?.providers?.["my-ollama"]?.models?.[0];
+
+    expect(model?.contextWindow).toBe(DEFAULT_CONTEXT_TOKENS);
+  });
+
+  it("does not use num_ctx as contextWindow for compat providers with omitted api when injection is disabled", () => {
+    const cfg = {
+      models: {
+        providers: {
+          "my-ollama": {
+            baseUrl: "http://192.168.1.50:11434/v1",
             injectNumCtxForOpenAICompat: false,
             models: [
               {

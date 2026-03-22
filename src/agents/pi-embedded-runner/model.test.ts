@@ -325,6 +325,44 @@ describe("resolveModel", () => {
     });
   });
 
+  it("reuses provider default options for discovered models without explicit config entries", () => {
+    mockDiscoveredModel({
+      provider: "custom",
+      modelId: "catalog-model",
+      templateModel: {
+        ...makeModel("catalog-model"),
+        provider: "custom",
+        api: "openai-completions",
+        baseUrl: "http://localhost:9000",
+      },
+    });
+
+    const cfg = {
+      models: {
+        providers: {
+          custom: {
+            baseUrl: "http://localhost:9000",
+            api: "openai-completions",
+            models: [
+              {
+                ...makeModel("listed-model"),
+                options: { num_ctx: 65536, top_p: 0.9 },
+              },
+            ],
+          },
+        },
+      },
+    } as OpenClawConfig;
+
+    const result = resolveModel("custom", "catalog-model", "/tmp/agent", cfg);
+
+    expect(result.error).toBeUndefined();
+    expect((result.model as unknown as { options?: Record<string, unknown> }).options).toEqual({
+      num_ctx: 65536,
+      top_p: 0.9,
+    });
+  });
+
   it("drops SecretRef marker provider headers in fallback models", () => {
     const cfg = {
       models: {

@@ -319,6 +319,12 @@ describe("recoverToolCallsFromText", () => {
     expect(result).toEqual([{ function: { name: "read", arguments: { path: "/tmp/x" } } }]);
   });
 
+  it("treats missing arguments as an empty object for zero-parameter tools", () => {
+    const text = '<tool_call>{"name": "ping"}</tool_call>';
+    const result = recoverToolCallsFromText(text);
+    expect(result).toEqual([{ function: { name: "ping", arguments: {} } }]);
+  });
+
   it("returns empty for plain text without tool patterns", () => {
     expect(recoverToolCallsFromText("Just a normal reply.")).toEqual([]);
   });
@@ -357,6 +363,14 @@ describe("recoverToolCallsFromText", () => {
     ]);
   });
 
+  it("recovers later real tool calls after a stray literal opener", () => {
+    const text = [
+      "The format starts with <tool_call> and ends with </tool_call>.",
+      '<tool_call>{"name":"ping"}</tool_call>',
+    ].join("\n");
+    expect(recoverToolCallsFromText(text)).toEqual([{ function: { name: "ping", arguments: {} } }]);
+  });
+
   it("does not stop on closing-tag text inside JSON string values", () => {
     const text =
       '<tool_call>{"name":"write_file","arguments":{"path":"/tmp/note.md","content":"literal </tool_call> tag"}}</tool_call>';
@@ -368,6 +382,17 @@ describe("recoverToolCallsFromText", () => {
         },
       },
     ]);
+  });
+
+  it("does not let an unclosed fence suppress later tool-call recovery", () => {
+    const text = [
+      "```xml",
+      "<format>",
+      "still explaining",
+      "",
+      '<tool_call>{"name":"ping"}</tool_call>',
+    ].join("\n");
+    expect(recoverToolCallsFromText(text)).toEqual([{ function: { name: "ping", arguments: {} } }]);
   });
 });
 

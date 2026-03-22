@@ -406,9 +406,13 @@ function recoverToolCallMatchesFromText(text: string): RecoveredToolCallMatch[] 
         end: closeIndex + TOOL_CALL_CLOSE_TAG.length,
         toolCall: parsed,
       });
+      searchStart = closeIndex + TOOL_CALL_CLOSE_TAG.length;
+      continue;
     }
 
-    searchStart = closeIndex + TOOL_CALL_CLOSE_TAG.length;
+    // A stray literal opener can appear in explanations before a real tool call.
+    // Resume after the opener so later valid nested/opening tags still get scanned.
+    searchStart = payloadStart;
   }
 
   return recovered;
@@ -429,7 +433,10 @@ function findMarkdownFenceRanges(text: string): TextRange[] {
     const start = Math.min(...candidates);
     const fence = text.startsWith("~~~", start) ? "~~~" : "```";
     const endFence = text.indexOf(fence, start + fence.length);
-    const end = endFence === -1 ? text.length : endFence + fence.length;
+    if (endFence === -1) {
+      break;
+    }
+    const end = endFence + fence.length;
     ranges.push({ start, end });
     cursor = end;
   }
@@ -492,6 +499,10 @@ function tryParseToolCallJson(raw: string): OllamaToolCall | null {
 
 /** Strip `<tool_call>…</tool_call>` blocks from text after recovery. */
 function normalizeRecoveredToolArguments(args: unknown): Record<string, unknown> | null {
+  if (args == null) {
+    return {};
+  }
+
   if (typeof args === "string") {
     try {
       const parsed = parseJsonPreservingUnsafeIntegers(args.trim());

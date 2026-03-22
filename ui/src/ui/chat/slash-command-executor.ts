@@ -121,12 +121,13 @@ async function executeCompact(
   }
 }
 
+const MODEL_SUBCOMMANDS = new Set(["list", "status"]);
 async function executeModel(
   client: GatewayBrowserClient,
   sessionKey: string,
   args: string,
 ): Promise<SlashCommandResult> {
-  if (!args) {
+  if (!args || MODEL_SUBCOMMANDS.has(args.trim().toLowerCase())) {
     try {
       const [sessions, models] = await Promise.all([
         client.request<SessionsListResult>("sessions.list", {}),

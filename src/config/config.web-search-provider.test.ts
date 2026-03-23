@@ -165,6 +165,30 @@ describe("web search provider config", () => {
     );
   });
 
+  it("accepts tavily as a valid provider string without plugin config (regression: #52399)", () => {
+    // Previously the provider field was an enum that excluded "tavily", causing:
+    // "tools.web.search.provider: Invalid input (allowed: "brave", "perplexity", "grok", "gemini", "kimi")"
+    const res = validateConfigObjectWithPlugins({
+      tools: {
+        web: {
+          search: {
+            provider: "tavily",
+          },
+        },
+      },
+    });
+    expect(res.ok).toBe(true);
+    if (!res.ok) {
+      return;
+    }
+    expect(res.config.tools?.web?.search?.provider).toBe("tavily");
+    expect(res.config.tools?.web?.search?.provider).toBe("tavily");
+    // res.ok === true already guarantees no validation error occurred.
+    // Optionally assert no warnings were emitted for this path:
+    expect(res.warnings ?? []).not.toContainEqual(
+      expect.objectContaining({ path: "tools.web.search.provider" }),
+    );
+
   it("accepts perplexity provider and config", () => {
     const res = validateConfigObjectWithPlugins(
       buildWebSearchProviderConfig({

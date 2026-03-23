@@ -42,6 +42,9 @@ export type ChatState = {
   chatStream: string | null;
   chatStreamStartedAt: number | null;
   lastError: string | null;
+  chatHistoryCursor: string | null;
+  chatHistoryHasMore: boolean;
+  chatHistoryRenderOffset: number;
 };
 
 export type ChatEventPayload = {
@@ -64,32 +67,64 @@ function maybeResetToolStream(state: ChatState) {
   }
 }
 
-export async function loadChatHistory(state: ChatState) {
+export async function loadChatHistory(state: ChatState, before?: string) {
   if (!state.client || !state.connected) {
     return;
   }
   state.chatLoading = true;
   state.lastError = null;
+  // Capture session key at request time to detect session switches
+  const requestSessionKey = state.sessionKey;
   try {
-    const res = await state.client.request<{ messages?: Array<unknown>; thinkingLevel?: string }>(
-      "chat.history",
-      {
-        sessionKey: state.sessionKey,
-        limit: 200,
-      },
-    );
+    const res = await state.client.request<{
+      messages?: Array<unknown>;
+      thinkingLevel?: string;
+      cursor?: string;
+      hasMore?: boolean;
+    }>("chat.history", {
+      sessionKey: state.sessionKey,
+      limit: 200,
+      before,
+    });
+
+    // Drop stale response if session changed during request
+    if (state.sessionKey !== requestSessionKey) {
+      return;
+    }
+
     const messages = Array.isArray(res.messages) ? res.messages : [];
-    state.chatMessages = messages.filter((message) => !isAssistantSilentReply(message));
+    const filtered = messages.filter((message) => !isAssistantSilentReply(message));
+
+    if (before) {
+      state.chatMessages = [...filtered, ...state.chatMessages];
+      state.chatHistoryRenderOffset += filtered.length;
+    } else {
+      state.chatMessages = filtered;
+      state.chatHistoryRenderOffset = 0;
+    }
+
     state.chatThinkingLevel = res.thinkingLevel ?? null;
+    state.chatHistoryCursor = res.cursor ?? null;
+    state.chatHistoryHasMore = res.hasMore ?? false;
+
     // Clear all streaming state — history includes tool results and text
     // inline, so keeping streaming artifacts would cause duplicates.
     maybeResetToolStream(state);
     state.chatStream = null;
     state.chatStreamStartedAt = null;
   } catch (err) {
-    state.lastError = String(err);
+    // Only update error state if still on same session
+    if (state.sessionKey === requestSessionKey) {
+      state.lastError = String(err);
+      // Clear pagination state on error to avoid stale cursor
+      state.chatHistoryCursor = null;
+      state.chatHistoryHasMore = false;
+    }
   } finally {
-    state.chatLoading = false;
+    // Only clear loading if still on same session
+    if (state.sessionKey === requestSessionKey) {
+      state.chatLoading = false;
+    }
   }
 }
 

@@ -24,6 +24,9 @@ function createState(overrides: Partial<ChatState> = {}): ChatState {
     connected: true,
     lastError: null,
     sessionKey: "main",
+    chatHistoryCursor: null,
+    chatHistoryHasMore: false,
+    chatHistoryRenderOffset: 0,
     ...overrides,
   };
 }

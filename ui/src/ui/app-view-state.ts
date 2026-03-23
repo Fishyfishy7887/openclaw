@@ -60,6 +60,9 @@ export type AppViewState = {
   sessionKey: string;
   chatLoading: boolean;
   chatSending: boolean;
+  chatHistoryCursor: string | null;
+  chatHistoryHasMore: boolean;
+  chatHistoryRenderOffset: number;
   chatMessage: string;
   chatAttachments: ChatAttachment[];
   chatMessages: unknown[];

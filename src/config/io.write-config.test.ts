@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { withTempHome } from "./home-env.test-harness.js";
 import { createConfigIO } from "./io.js";
 import type { OpenClawConfig } from "./types.js";
 
@@ -336,6 +337,38 @@ describe("config io write", () => {
         port: 18789,
         auth: { mode: "token" },
       });
+    });
+  });
+
+  it("preserves unknown keys on disk during unrelated writes", async () => {
+    await withTempHome("openclaw-config-io-", async (home) => {
+      const logger = {
+        warn: vi.fn(),
+        error: vi.fn(),
+      };
+      const { configPath, io, snapshot } = await writeConfigAndCreateIo({
+        home,
+        logger,
+        initialConfig: {
+          gateway: { port: 18789 },
+          futureFeature: { enabled: true },
+        },
+      });
+
+      const next = structuredClone(snapshot.config);
+      next.gateway = {
+        ...(next.gateway as Record<string, unknown>),
+        auth: { mode: "token" },
+      };
+
+      await io.writeConfigFile(next);
+
+      const persisted = JSON.parse(await fs.readFile(configPath, "utf-8")) as Record<
+        string,
+        unknown
+      >;
+      expect(persisted.futureFeature).toEqual({ enabled: true });
+      expect((persisted.gateway as Record<string, unknown>).auth).toEqual({ mode: "token" });
     });
   });
 

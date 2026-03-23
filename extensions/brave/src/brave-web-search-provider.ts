@@ -27,8 +27,9 @@ import {
   writeCachedSearchPayload,
 } from "openclaw/plugin-sdk/provider-web-search";
 
-const BRAVE_SEARCH_ENDPOINT = "https://api.search.brave.com/res/v1/web/search";
-const BRAVE_LLM_CONTEXT_ENDPOINT = "https://api.search.brave.com/res/v1/llm/context";
+const BRAVE_BASE_URL = "https://api.search.brave.com";
+const BRAVE_SEARCH_PATH = "/res/v1/web/search";
+const BRAVE_LLM_CONTEXT_PATH = "/res/v1/llm/context";
 const BRAVE_SEARCH_LANG_CODES = new Set([
   "ar",
   "eu",
@@ -94,6 +95,7 @@ const BRAVE_UI_LANG_LOCALE = /^([a-z]{2})-([a-z]{2})$/i;
 
 type BraveConfig = {
   mode?: string;
+  baseUrl?: string;
 };
 
 type BraveSearchResult = {
@@ -122,6 +124,50 @@ function resolveBraveConfig(searchConfig?: SearchConfigRecord): BraveConfig {
 
 function resolveBraveMode(brave?: BraveConfig): "web" | "llm-context" {
   return brave?.mode === "llm-context" ? "llm-context" : "web";
+}
+
+function resolveBraveBaseUrl(brave?: BraveConfig): string {
+  const configured = typeof brave?.baseUrl === "string" ? brave.baseUrl.trim() : "";
+  return configured || BRAVE_BASE_URL;
+}
+
+function resolveBraveEndpoint(baseUrl: string, mode: "web" | "llm-context"): string | undefined {
+  const pathname = mode === "llm-context" ? BRAVE_LLM_CONTEXT_PATH : BRAVE_SEARCH_PATH;
+  const trimmed = baseUrl.trim();
+  if (!trimmed) {
+    return new URL(pathname, BRAVE_BASE_URL).toString();
+  }
+  if (/\$\{[^}]+\}/.test(trimmed)) {
+    return undefined;
+  }
+
+  try {
+    const url = new URL(trimmed);
+    if (url.protocol !== "http:" && url.protocol !== "https:") {
+      return undefined;
+    }
+    const currentPath = url.pathname.replace(/\/$/, "");
+    const suffix = pathname.replace(/^\/res\/v1/, "");
+    const fullEndpointPattern =
+      mode === "llm-context"
+        ? /\/(?:res|resolver)\/v\d+\/llm\/context$/u
+        : /\/(?:res|resolver)\/v\d+\/web\/search$/u;
+
+    if (fullEndpointPattern.test(currentPath)) {
+      url.pathname = currentPath;
+      return url.toString();
+    }
+
+    if (/\/(?:res|resolver)\/v\d+$/.test(currentPath)) {
+      url.pathname = `${currentPath}${suffix}`;
+      return url.toString();
+    }
+
+    url.pathname = `${currentPath}${pathname}`;
+    return url.toString();
+  } catch {
+    return undefined;
+  }
 }
 
 function resolveBraveApiKey(searchConfig?: SearchConfigRecord): string | undefined {
@@ -206,6 +252,7 @@ async function runBraveLlmContextSearch(params: {
   query: string;
   apiKey: string;
   timeoutSeconds: number;
+  endpoint: string;
   country?: string;
   search_lang?: string;
   freshness?: string;
@@ -218,7 +265,7 @@ async function runBraveLlmContextSearch(params: {
   }>;
   sources?: BraveLlmContextResponse["sources"];
 }> {
-  const url = new URL(BRAVE_LLM_CONTEXT_ENDPOINT);
+  const url = new URL(params.endpoint);
   url.searchParams.set("q", params.query);
   if (params.country) {
     url.searchParams.set("country", params.country);
@@ -259,6 +306,7 @@ async function runBraveWebSearch(params: {
   count: number;
   apiKey: string;
   timeoutSeconds: number;
+  endpoint: string;
   country?: string;
   search_lang?: string;
   ui_lang?: string;
@@ -266,7 +314,7 @@ async function runBraveWebSearch(params: {
   dateAfter?: string;
   dateBefore?: string;
 }): Promise<Array<Record<string, unknown>>> {
-  const url = new URL(BRAVE_SEARCH_ENDPOINT);
+  const url = new URL(params.endpoint);
   url.searchParams.set("q", params.query);
   url.searchParams.set("count", String(params.count));
   if (params.country) {
@@ -386,11 +434,23 @@ function missingBraveKeyPayload() {
   };
 }
 
+function invalidBraveBaseUrlPayload(baseUrl: string) {
+  return {
+    error: "invalid_brave_base_url",
+    message:
+      `Brave webSearch.baseUrl must be an absolute http(s) URL, got "${baseUrl}". ` +
+      "Use a value like https://proxy.example.com or https://proxy.example.com/resolver/v1/.",
+    docs: "https://docs.openclaw.ai/tools/web",
+  };
+}
+
 function createBraveToolDefinition(
   searchConfig?: SearchConfigRecord,
 ): WebSearchProviderToolDefinition {
   const braveConfig = resolveBraveConfig(searchConfig);
   const braveMode = resolveBraveMode(braveConfig);
+  const braveBaseUrl = resolveBraveBaseUrl(braveConfig);
+  const braveEndpoint = resolveBraveEndpoint(braveBaseUrl, braveMode);
 
   return {
     description:
@@ -402,6 +462,9 @@ function createBraveToolDefinition(
       const apiKey = resolveBraveApiKey(searchConfig);
       if (!apiKey) {
         return missingBraveKeyPayload();
+      }
+      if (!braveEndpoint) {
+        return invalidBraveBaseUrlPayload(braveBaseUrl);
       }
 
       const params = args as Record<string, unknown>;
@@ -505,6 +568,7 @@ function createBraveToolDefinition(
       const cacheKey = buildSearchCacheKey([
         "brave",
         braveMode,
+        braveEndpoint,
         query,
         resolveSearchCount(count, DEFAULT_SEARCH_COUNT),
         country,
@@ -528,6 +592,7 @@ function createBraveToolDefinition(
           query,
           apiKey,
           timeoutSeconds,
+          endpoint: braveEndpoint,
           country: country ?? undefined,
           search_lang: normalizedLanguage.search_lang,
           freshness,
@@ -561,6 +626,7 @@ function createBraveToolDefinition(
         count: resolveSearchCount(count, DEFAULT_SEARCH_COUNT),
         apiKey,
         timeoutSeconds,
+        endpoint: braveEndpoint,
         country: country ?? undefined,
         search_lang: normalizedLanguage.search_lang,
         ui_lang: normalizedLanguage.ui_lang,
@@ -622,6 +688,8 @@ export function createBraveWebSearchProvider(): WebSearchProviderPlugin {
 export const __testing = {
   normalizeFreshness,
   normalizeBraveLanguageParams,
+  resolveBraveBaseUrl,
+  resolveBraveEndpoint,
   resolveBraveMode,
   mapBraveLlmContextResults,
 } as const;

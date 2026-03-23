@@ -12,6 +12,7 @@ import {
   resolveOllamaCompatNumCtxEnabled,
   resolvePromptBuildHookResult,
   resolvePromptModeForSession,
+  resolveToolResultContextWindowTokens,
   shouldInjectOllamaCompatNumCtx,
   decodeHtmlEntitiesInObject,
   wrapOllamaCompatNumCtx,
@@ -1640,6 +1641,67 @@ describe("shouldInjectOllamaCompatNumCtx", () => {
         providerId: "ollama",
       }),
     ).toBe(false);
+  });
+});
+
+describe("resolveToolResultContextWindowTokens", () => {
+  it("uses options.num_ctx for native Ollama models when contextWindow is unset", () => {
+    expect(
+      resolveToolResultContextWindowTokens({
+        model: {
+          provider: "ollama",
+          api: "ollama",
+          baseUrl: "http://127.0.0.1:11434",
+          options: { num_ctx: 32768 },
+        },
+      }),
+    ).toBe(32768);
+  });
+
+  it("uses options.num_ctx for enabled Ollama compat transports", () => {
+    expect(
+      resolveToolResultContextWindowTokens({
+        model: {
+          provider: "ollama",
+          api: "openai-completions",
+          baseUrl: "http://127.0.0.1:11434/v1",
+          options: { num_ctx: 65536 },
+        },
+        config: createOllamaProviderConfig(true),
+        providerId: "ollama",
+      }),
+    ).toBe(65536);
+  });
+
+  it("ignores options.num_ctx for non-Ollama transports", () => {
+    expect(
+      resolveToolResultContextWindowTokens({
+        model: {
+          provider: "custom",
+          api: "openai-completions",
+          baseUrl: "https://proxy.example/v1",
+          maxTokens: 8192,
+          options: { num_ctx: 65536 },
+        },
+        providerId: "custom",
+      }),
+    ).toBe(8192);
+  });
+
+  it("ignores options.num_ctx when compat injection is disabled", () => {
+    expect(
+      resolveToolResultContextWindowTokens({
+        model: {
+          provider: "ollama",
+          api: "openai-completions",
+          baseUrl: "http://127.0.0.1:11434/v1",
+          maxTokens: 8192,
+          options: { num_ctx: 65536 },
+        },
+        config: createOllamaProviderConfig(false),
+        providerId: "ollama",
+      }),
+    ).toBe(8192);
   });
 });
 

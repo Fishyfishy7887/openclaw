@@ -9,6 +9,7 @@ import type {
 } from "@mariozechner/pi-ai";
 import { createAssistantMessageEventStream } from "@mariozechner/pi-ai";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import { validateJsonSchemaValue } from "../plugins/schema-validator.js";
 import { isNonSecretApiKeyMarker } from "./model-auth-markers.js";
 import { OLLAMA_DEFAULT_BASE_URL } from "./ollama-defaults.js";
 import {
@@ -70,7 +71,17 @@ interface OllamaToolCall {
   };
 }
 
+type AllowedRecoveredToolDefinition = {
+  name: string;
+  parameters?: Record<string, unknown>;
+};
+
 const MAX_SAFE_INTEGER_ABS_STR = String(Number.MAX_SAFE_INTEGER);
+const TOOL_CALL_OPEN_TAG = "<tool_call>";
+const TOOL_CALL_CLOSE_TAG = "</tool_call>";
+
+type TextRange = { start: number; end: number };
+type RecoveredToolCallMatch = TextRange & { toolCall: OllamaToolCall };
 
 function isAsciiDigit(ch: string | undefined): boolean {
   return ch !== undefined && ch >= "0" && ch <= "9";
@@ -335,20 +346,302 @@ function extractOllamaTools(tools: Tool[] | undefined): OllamaTool[] {
 
 // ── Response conversion ─────────────────────────────────────────────────────
 
+/**
+ * Recover structured tool calls from `<tool_call>…</tool_call>` tags in text.
+ *
+ * Some smaller local models (e.g. Qwen3.5-9B) understand tool definitions but
+ * emit the call as text instead of a proper `tool_calls` array.  We only match
+ * the explicit `<tool_call>` tag pattern to minimise false-positive risk;
+ * generic fenced code blocks are intentionally ignored.
+ */
+export function recoverToolCallsFromText(text: string): OllamaToolCall[] {
+  return recoverToolCallMatchesFromText(text).map((match) => match.toolCall);
+}
+
+function recoverToolCallMatchesFromText(text: string): RecoveredToolCallMatch[] {
+  const recovered: RecoveredToolCallMatch[] = [];
+  const fencedRanges = findMarkdownFenceRanges(text);
+  let fencedRangeIndex = 0;
+  let searchStart = 0;
+
+  while (searchStart < text.length) {
+    while (
+      fencedRangeIndex < fencedRanges.length &&
+      searchStart >= fencedRanges[fencedRangeIndex].end
+    ) {
+      fencedRangeIndex += 1;
+    }
+    if (
+      fencedRangeIndex < fencedRanges.length &&
+      searchStart >= fencedRanges[fencedRangeIndex].start
+    ) {
+      searchStart = fencedRanges[fencedRangeIndex].end;
+      continue;
+    }
+
+    const openIndex = text.indexOf(TOOL_CALL_OPEN_TAG, searchStart);
+    if (openIndex === -1) {
+      break;
+    }
+
+    while (
+      fencedRangeIndex < fencedRanges.length &&
+      openIndex >= fencedRanges[fencedRangeIndex].end
+    ) {
+      fencedRangeIndex += 1;
+    }
+    if (
+      fencedRangeIndex < fencedRanges.length &&
+      openIndex >= fencedRanges[fencedRangeIndex].start
+    ) {
+      searchStart = fencedRanges[fencedRangeIndex].end;
+      continue;
+    }
+
+    const payloadStart = openIndex + TOOL_CALL_OPEN_TAG.length;
+    const closeIndex = findToolCallCloseTag(text, payloadStart);
+    if (closeIndex === -1) {
+      searchStart = payloadStart;
+      continue;
+    }
+
+    const parsed = tryParseToolCallJson(text.slice(payloadStart, closeIndex));
+    if (parsed) {
+      recovered.push({
+        start: openIndex,
+        end: closeIndex + TOOL_CALL_CLOSE_TAG.length,
+        toolCall: parsed,
+      });
+      searchStart = closeIndex + TOOL_CALL_CLOSE_TAG.length;
+      continue;
+    }
+
+    // A stray literal opener can appear in explanations before a real tool call.
+    // Resume after the opener so later valid nested/opening tags still get scanned.
+    searchStart = payloadStart;
+  }
+
+  return recovered;
+}
+
+function findMarkdownFenceRanges(text: string): TextRange[] {
+  const ranges: TextRange[] = [];
+  let cursor = 0;
+
+  while (cursor < text.length) {
+    const backtickStart = text.indexOf("```", cursor);
+    const tildeStart = text.indexOf("~~~", cursor);
+    const candidates = [backtickStart, tildeStart].filter((index) => index !== -1);
+    if (candidates.length === 0) {
+      break;
+    }
+
+    const start = Math.min(...candidates);
+    const fence = text.startsWith("~~~", start) ? "~~~" : "```";
+    const endFence = text.indexOf(fence, start + fence.length);
+    if (endFence === -1) {
+      break;
+    }
+    const end = endFence + fence.length;
+    ranges.push({ start, end });
+    cursor = end;
+  }
+
+  return ranges;
+}
+
+function findToolCallCloseTag(text: string, start: number): number {
+  let inString = false;
+  let escaped = false;
+
+  for (let idx = start; idx < text.length; idx += 1) {
+    const ch = text[idx] ?? "";
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+
+    if (ch === '"') {
+      inString = true;
+      continue;
+    }
+
+    if (text.startsWith(TOOL_CALL_CLOSE_TAG, idx)) {
+      return idx;
+    }
+  }
+
+  return -1;
+}
+
+function tryParseToolCallJson(raw: string): OllamaToolCall | null {
+  try {
+    const parsed = parseJsonPreservingUnsafeIntegers(raw.trim());
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return null;
+    }
+
+    const obj = parsed as Record<string, unknown>;
+    const name = obj.name ?? (obj.function as Record<string, unknown> | undefined)?.name;
+    const args =
+      obj.arguments ??
+      obj.parameters ??
+      (obj.function as Record<string, unknown> | undefined)?.arguments;
+    const normalizedArgs = normalizeRecoveredToolArguments(args);
+    if (typeof name === "string" && name && normalizedArgs) {
+      return { function: { name, arguments: normalizedArgs } };
+    }
+  } catch {
+    // Not valid JSON – skip.
+  }
+  return null;
+}
+
+/** Strip `<tool_call>…</tool_call>` blocks from text after recovery. */
+function normalizeRecoveredToolArguments(args: unknown): Record<string, unknown> | null {
+  if (args == null) {
+    return {};
+  }
+
+  if (typeof args === "string") {
+    try {
+      const parsed = parseJsonPreservingUnsafeIntegers(args.trim());
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>;
+      }
+    } catch {
+      return null;
+    }
+    return null;
+  }
+
+  if (args && typeof args === "object" && !Array.isArray(args)) {
+    return args as Record<string, unknown>;
+  }
+
+  return null;
+}
+
+/** Strip recovered `<tool_call>...</tool_call>` blocks from text after recovery. */
+function stripRecoveredToolCallRanges(
+  text: string,
+  recoveredMatches: RecoveredToolCallMatch[],
+): string {
+  let visibleText = "";
+  let cursor = 0;
+
+  for (const match of recoveredMatches) {
+    visibleText += text.slice(cursor, match.start);
+    cursor = match.end;
+  }
+  visibleText += text.slice(cursor);
+
+  return visibleText.replace(/\n{3,}/g, "\n\n").trim();
+}
+
+function filterRecoveredToolCallMatches(
+  recoveredMatches: RecoveredToolCallMatch[],
+  allowedTools: AllowedRecoveredToolDefinition[] | undefined,
+): RecoveredToolCallMatch[] {
+  if (!allowedTools || allowedTools.length === 0) {
+    return [];
+  }
+
+  const allowedByName = new Map<string, AllowedRecoveredToolDefinition>();
+  for (const tool of allowedTools) {
+    if (typeof tool.name === "string" && tool.name) {
+      allowedByName.set(tool.name, tool);
+    }
+  }
+
+  const accepted: RecoveredToolCallMatch[] = [];
+  for (const match of recoveredMatches) {
+    const toolDef = allowedByName.get(match.toolCall.function.name);
+    if (!toolDef) {
+      log.warn(`Rejected recovered tool call for disabled tool "${match.toolCall.function.name}"`);
+      continue;
+    }
+
+    const schema = toolDef.parameters;
+    if (!schema || typeof schema !== "object" || Array.isArray(schema)) {
+      accepted.push(match);
+      continue;
+    }
+
+    try {
+      const validation = validateJsonSchemaValue({
+        schema,
+        cacheKey: `ollama-recovered-tool:${toolDef.name}`,
+        value: match.toolCall.function.arguments,
+      });
+      if (!validation.ok) {
+        log.warn(
+          `Rejected recovered tool call "${toolDef.name}" due to schema mismatch: ${validation.errors.map((error) => error.text).join("; ")}`,
+        );
+        continue;
+      }
+    } catch (error) {
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      log.warn(
+        `Rejected recovered tool call "${toolDef.name}" because its schema could not be validated: ${errorMessage}`,
+      );
+      continue;
+    }
+
+    accepted.push(match);
+  }
+
+  return accepted;
+}
+
 export function buildAssistantMessage(
   response: OllamaChatResponse,
   modelInfo: { api: string; provider: string; id: string },
+  options?: { allowedRecoveredTools?: AllowedRecoveredToolDefinition[] },
 ): AssistantMessage {
   const content: (TextContent | ToolCall)[] = [];
 
   // Native Ollama reasoning fields are internal model output. The reply text
   // must come from `content`; reasoning visibility is controlled elsewhere.
   const text = response.message.content || "";
-  if (text) {
+
+  let toolCalls = response.message.tool_calls;
+  let didRecover = false;
+
+  // Fallback: recover tool calls from <tool_call> tags when the model
+  // produced no native tool_calls.  Only the explicit XML-tag pattern is
+  // matched to reduce false-positive risk (see security review).
+  if ((!toolCalls || toolCalls.length === 0) && text) {
+    const recoveredMatches = recoverToolCallMatchesFromText(text);
+    const acceptedRecoveredMatches = filterRecoveredToolCallMatches(
+      recoveredMatches,
+      options?.allowedRecoveredTools,
+    );
+    if (acceptedRecoveredMatches.length > 0) {
+      toolCalls = acceptedRecoveredMatches.map((match) => match.toolCall);
+      didRecover = true;
+      log.info(
+        `Recovered ${acceptedRecoveredMatches.length} tool call(s) from text output for model ${modelInfo.id}`,
+      );
+      const visibleText = stripRecoveredToolCallRanges(text, acceptedRecoveredMatches);
+      if (visibleText) {
+        content.push({ type: "text", text: visibleText });
+      }
+    }
+  }
+
+  // When tool calls were recovered from text, strip the recovered markup so it
+  // does not pollute conversation history on subsequent turns.
+  if (!didRecover && text) {
     content.push({ type: "text", text });
   }
 
-  const toolCalls = response.message.tool_calls;
   if (toolCalls && toolCalls.length > 0) {
     for (const tc of toolCalls) {
       content.push({
@@ -434,6 +727,7 @@ function resolveOllamaModelHeaders(model: {
 export function createOllamaStreamFn(
   baseUrl: string,
   defaultHeaders?: Record<string, string>,
+  modelOptions?: Record<string, unknown>,
 ): StreamFn {
   const chatUrl = resolveOllamaChatUrl(baseUrl);
 
@@ -449,9 +743,16 @@ export function createOllamaStreamFn(
 
         const ollamaTools = extractOllamaTools(context.tools);
 
-        // Ollama defaults to num_ctx=4096 which is too small for large
-        // system prompts + many tool definitions. Use model's contextWindow.
-        const ollamaOptions: Record<string, unknown> = { num_ctx: model.contextWindow ?? 65536 };
+        const userNumCtx =
+          modelOptions &&
+          typeof modelOptions.num_ctx === "number" &&
+          Number.isFinite(modelOptions.num_ctx)
+            ? modelOptions.num_ctx
+            : undefined;
+        const ollamaOptions: Record<string, unknown> = {
+          ...modelOptions,
+          num_ctx: model.contextWindow ?? userNumCtx ?? 65536,
+        };
         if (typeof options?.temperature === "number") {
           ollamaOptions.temperature = options.temperature;
         }
@@ -526,11 +827,17 @@ export function createOllamaStreamFn(
           finalResponse.message.tool_calls = accumulatedToolCalls;
         }
 
-        const assistantMessage = buildAssistantMessage(finalResponse, {
-          api: model.api,
-          provider: model.provider,
-          id: model.id,
-        });
+        const assistantMessage = buildAssistantMessage(
+          finalResponse,
+          {
+            api: model.api,
+            provider: model.provider,
+            id: model.id,
+          },
+          {
+            allowedRecoveredTools: ollamaTools.map((tool) => tool.function),
+          },
+        );
 
         const reason: Extract<StopReason, "stop" | "length" | "toolUse"> =
           assistantMessage.stopReason === "toolUse" ? "toolUse" : "stop";
@@ -561,7 +868,7 @@ export function createOllamaStreamFn(
 }
 
 export function createConfiguredOllamaStreamFn(params: {
-  model: { baseUrl?: string; headers?: unknown };
+  model: { baseUrl?: string; headers?: unknown; options?: Record<string, unknown> };
   providerBaseUrl?: string;
 }): StreamFn {
   const modelBaseUrl = typeof params.model.baseUrl === "string" ? params.model.baseUrl : undefined;
@@ -571,5 +878,6 @@ export function createConfiguredOllamaStreamFn(params: {
       providerBaseUrl: params.providerBaseUrl,
     }),
     resolveOllamaModelHeaders(params.model),
+    params.model.options,
   );
 }

@@ -421,6 +421,44 @@ export function shouldInjectOllamaCompatNumCtx(params: {
   });
 }
 
+function resolveConfiguredOptionsNumCtx(model: {
+  options?: Record<string, unknown>;
+}): number | undefined {
+  return typeof model.options?.num_ctx === "number" ? model.options.num_ctx : undefined;
+}
+
+export function resolveToolResultContextWindowTokens(params: {
+  model: {
+    api?: string;
+    provider?: string;
+    baseUrl?: string;
+    contextWindow?: number;
+    maxTokens?: number;
+    options?: Record<string, unknown>;
+  };
+  config?: OpenClawConfig;
+  providerId?: string;
+}): number {
+  const optionsNumCtx = resolveConfiguredOptionsNumCtx(params.model);
+  const shouldUseOptionsNumCtx =
+    params.model.api === "ollama" ||
+    shouldInjectOllamaCompatNumCtx({
+      model: params.model,
+      config: params.config,
+      providerId: params.providerId,
+    });
+
+  return Math.max(
+    1,
+    Math.floor(
+      params.model.contextWindow ??
+        (shouldUseOptionsNumCtx ? optionsNumCtx : undefined) ??
+        params.model.maxTokens ??
+        DEFAULT_CONTEXT_TOKENS,
+    ),
+  );
+}
+
 export function wrapOllamaCompatNumCtx(baseFn: StreamFn | undefined, numCtx: number): StreamFn {
   const streamFn = baseFn ?? streamSimple;
   return (model, context, options) =>
@@ -2160,14 +2198,18 @@ export async function runEmbeddedAttempt(
       queueYieldInterruptForSession = () => {
         queueSessionsYieldInterruptMessage(activeSession);
       };
+      const providerIdForNumCtx =
+        typeof params.model.provider === "string" && params.model.provider.trim().length > 0
+          ? params.model.provider
+          : params.provider;
+      const toolResultContextWindowTokens = resolveToolResultContextWindowTokens({
+        model: params.model,
+        config: params.config,
+        providerId: providerIdForNumCtx,
+      });
       removeToolResultContextGuard = installToolResultContextGuard({
         agent: activeSession.agent,
-        contextWindowTokens: Math.max(
-          1,
-          Math.floor(
-            params.model.contextWindow ?? params.model.maxTokens ?? DEFAULT_CONTEXT_TOKENS,
-          ),
-        ),
+        contextWindowTokens: toolResultContextWindowTokens,
       });
       const cacheTrace = createCacheTrace({
         cfg: params.config,
@@ -2225,22 +2267,13 @@ export async function runEmbeddedAttempt(
 
       // Ollama with OpenAI-compatible API needs num_ctx in payload.options.
       // Otherwise Ollama defaults to a 4096 context window.
-      const providerIdForNumCtx =
-        typeof params.model.provider === "string" && params.model.provider.trim().length > 0
-          ? params.model.provider
-          : params.provider;
       const shouldInjectNumCtx = shouldInjectOllamaCompatNumCtx({
         model: params.model,
         config: params.config,
         providerId: providerIdForNumCtx,
       });
       if (shouldInjectNumCtx) {
-        const numCtx = Math.max(
-          1,
-          Math.floor(
-            params.model.contextWindow ?? params.model.maxTokens ?? DEFAULT_CONTEXT_TOKENS,
-          ),
-        );
+        const numCtx = toolResultContextWindowTokens;
         activeSession.agent.streamFn = wrapOllamaCompatNumCtx(activeSession.agent.streamFn, numCtx);
       }
 

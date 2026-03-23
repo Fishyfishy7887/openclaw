@@ -14,6 +14,7 @@ import { resolveChannelModelOverride } from "../channels/model-overrides.js";
 import { isCommandFlagEnabled } from "../config/commands.js";
 import type { OpenClawConfig } from "../config/config.js";
 import {
+  resolveFreshSessionTotalTokens,
   resolveMainSessionKey,
   resolveSessionFilePath,
   resolveSessionFilePathOptions,
@@ -220,6 +221,7 @@ const readUsageFromSessionLog = (
       output: number;
       promptTokens: number;
       total: number;
+      totalTokensFresh: boolean;
       model?: string;
     }
   | undefined => {
@@ -295,10 +297,7 @@ const readUsageFromSessionLog = (
     output = lastUsage.output ?? 0;
     promptTokens = derivePromptTokens(lastUsage) ?? lastUsage.total ?? input + output;
     const total = lastUsage.total ?? promptTokens + output;
-    if (promptTokens === 0 && total === 0) {
-      return undefined;
-    }
-    return { input, output, promptTokens, total, model };
+    return { input, output, promptTokens, total, totalTokensFresh: true, model };
   } catch {
     return undefined;
   }
@@ -460,7 +459,11 @@ export function buildStatusMessage(args: StatusArgs): string {
   let outputTokens = entry?.outputTokens;
   let cacheRead = entry?.cacheRead;
   let cacheWrite = entry?.cacheWrite;
-  let totalTokens = entry?.totalTokens ?? (entry?.inputTokens ?? 0) + (entry?.outputTokens ?? 0);
+  const freshTotal = resolveFreshSessionTotalTokens(entry);
+  let totalTokens =
+    freshTotal ??
+    entry?.totalTokensEstimate ??
+    (entry?.inputTokens ?? 0) + (entry?.outputTokens ?? 0);
 
   // Prefer prompt-size tokens from the session transcript when it looks larger
   // (cached prompt tokens are often missing from agent meta/store).
@@ -474,7 +477,15 @@ export function buildStatusMessage(args: StatusArgs): string {
     );
     if (logUsage) {
       const candidate = logUsage.promptTokens || logUsage.total;
-      if (!totalTokens || totalTokens === 0 || candidate > totalTokens) {
+      const hasZeroEstimate = entry?.totalTokensEstimate === 0;
+      if (
+        logUsage.totalTokensFresh &&
+        freshTotal === undefined &&
+        (entry?.totalTokensEstimate === undefined || (candidate > 0 && hasZeroEstimate)) &&
+        entry?.totalTokensFresh === undefined
+      ) {
+        // Session transcript is authoritative only when the store has no fresh data
+        // and no preserved estimate (or a zero estimate being overridden by fresh usage).
         totalTokens = candidate;
       }
       if (!entry?.model && logUsage.model) {
@@ -538,8 +549,9 @@ export function buildStatusMessage(args: StatusArgs): string {
     ? (args.groupActivation ?? entry?.groupActivation ?? "mention")
     : undefined;
 
+  const displayTotal = totalTokens;
   const contextLine = [
-    `Context: ${formatTokens(totalTokens, contextTokens ?? null)}`,
+    `Context: ${formatTokens(displayTotal, contextTokens ?? null)}`,
     `🧹 Compactions: ${entry?.compactionCount ?? 0}`,
   ]
     .filter(Boolean)

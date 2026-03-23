@@ -42,6 +42,8 @@ export function truncateLine(value: string, maxLength: number) {
 
 export type TokenUsageLike = {
   totalTokens?: unknown;
+  totalTokensFresh?: unknown;
+  totalTokensEstimate?: unknown;
   inputTokens?: unknown;
   outputTokens?: unknown;
 };
@@ -50,13 +52,31 @@ export function resolveTotalTokens(entry?: TokenUsageLike) {
   if (!entry || typeof entry !== "object") {
     return undefined;
   }
-  if (typeof entry.totalTokens === "number" && Number.isFinite(entry.totalTokens)) {
+  if (
+    entry.totalTokensFresh !== false &&
+    typeof entry.totalTokens === "number" &&
+    Number.isFinite(entry.totalTokens) &&
+    entry.totalTokens > 0
+  ) {
     return entry.totalTokens;
   }
-  const input = typeof entry.inputTokens === "number" ? entry.inputTokens : 0;
-  const output = typeof entry.outputTokens === "number" ? entry.outputTokens : 0;
+  if (
+    typeof entry.totalTokensEstimate === "number" &&
+    Number.isFinite(entry.totalTokensEstimate) &&
+    entry.totalTokensEstimate > 0
+  ) {
+    return entry.totalTokensEstimate;
+  }
+  const input = typeof entry.inputTokens === "number" ? (entry.inputTokens as number) : 0;
+  const output = typeof entry.outputTokens === "number" ? (entry.outputTokens as number) : 0;
   const total = input + output;
-  return total > 0 ? total : undefined;
+  if (total > 0) {
+    return total;
+  }
+  if (typeof total === "number" && !Number.isFinite(total)) {
+    return undefined;
+  }
+  return undefined;
 }
 
 export function resolveIoTokens(entry?: TokenUsageLike) {

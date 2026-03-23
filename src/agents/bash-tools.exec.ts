@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { AgentTool, AgentToolResult } from "@mariozechner/pi-agent-core";
+import { resolveExecApprovalCommandDisplay } from "../infra/exec-approval-command-display.js";
 import { type ExecHost, loadExecApprovals, maxAsk, minSecurity } from "../infra/exec-approvals.js";
 import { resolveExecSafeBinRuntimePolicy } from "../infra/exec-safe-bin-runtime-policy.js";
 import { sanitizeHostExecEnvWithDiagnostics } from "../infra/host-env-security.js";
@@ -20,6 +21,7 @@ import {
   type ExecProcessOutcome,
   applyPathPrepend,
   applyShellPath,
+  emitExecSystemEvent,
   normalizeExecAsk,
   normalizeExecHost,
   normalizeExecSecurity,
@@ -456,6 +458,14 @@ export function createExecTool(
         );
       } else {
         applyPathPrepend(env, defaultPathPrepend);
+      }
+
+      // Log mode: fire-and-forget notification before executing (no approval gate).
+      if (ask === "log") {
+        const { commandText } = resolveExecApprovalCommandDisplay({ command: params.command });
+        emitExecSystemEvent(`🔧 Running: \`${commandText}\``, {
+          sessionKey: notifySessionKey,
+        });
       }
 
       if (host === "node") {

@@ -2,7 +2,7 @@ import path from "node:path";
 import { GrammyError } from "grammy";
 import { formatErrorMessage } from "openclaw/plugin-sdk/infra-runtime";
 import { retryAsync } from "openclaw/plugin-sdk/infra-runtime";
-import { fetchRemoteMedia } from "openclaw/plugin-sdk/media-runtime";
+import { fetchRemoteMedia, MediaFetchError } from "openclaw/plugin-sdk/media-runtime";
 import { saveMediaBuffer } from "openclaw/plugin-sdk/media-runtime";
 import { logVerbose, warn } from "openclaw/plugin-sdk/runtime-env";
 import {
@@ -58,6 +58,38 @@ function isRetryableGetFileError(err: unknown): boolean {
   }
   // Retry all other errors (network issues, timeouts, etc.)
   return true;
+}
+
+/**
+ * Returns true if the download error is a transient failure that should be
+ * retried at the outer level.
+ *
+ * Two categories are retried:
+ * - `http_error` with transient status (408, 429, 5xx) — server timeouts,
+ *   rate-limiting, and server errors.
+ * - `fetch_failed` — covers body-read timeouts, connection resets, and cases
+ *   where no dispatcher fallback transports are configured so the inner
+ *   `dispatcherAttempts` loop cannot help.
+ *
+ * With `attempts: 2` the outer retry fires at most once, so the total is
+ * bounded to 2 × dispatcherAttempts — acceptable even in degraded networks.
+ */
+function isRetryableDownloadError(err: unknown): boolean {
+  if (err instanceof MediaFetchError) {
+    if (err.code === "fetch_failed") {
+      return true;
+    }
+    // Retry transient HTTP errors: 429 (rate-limited) and 5xx server errors.
+    if (err.code === "http_error") {
+      const match = /HTTP (\d{3})/.exec(err.message);
+      if (match) {
+        const status = Number(match[1]);
+        return status === 408 || status === 429 || status >= 500;
+      }
+    }
+    return false;
+  }
+  return false;
 }
 
 function resolveMediaFileRef(msg: TelegramContext["message"]) {
@@ -149,16 +181,29 @@ async function downloadAndSaveTelegramFile(params: {
   }
   const apiBase = resolveTelegramApiBase(params.apiRoot);
   const url = `${apiBase}/file/bot${params.token}/${params.filePath}`;
-  const fetched = await fetchRemoteMedia({
-    url,
-    fetchImpl: params.transport.sourceFetch,
-    dispatcherAttempts: params.transport.dispatcherAttempts,
-    shouldRetryFetchError: shouldRetryTelegramTransportFallback,
-    filePathHint: params.filePath,
-    maxBytes: params.maxBytes,
-    readIdleTimeoutMs: TELEGRAM_DOWNLOAD_IDLE_TIMEOUT_MS,
-    ssrfPolicy: buildTelegramMediaSsrfPolicy(params.apiRoot),
-  });
+  const fetched = await retryAsync(
+    () =>
+      fetchRemoteMedia({
+        url,
+        fetchImpl: params.transport.sourceFetch,
+        dispatcherAttempts: params.transport.dispatcherAttempts,
+        shouldRetryFetchError: shouldRetryTelegramTransportFallback,
+        filePathHint: params.filePath,
+        maxBytes: params.maxBytes,
+        readIdleTimeoutMs: TELEGRAM_DOWNLOAD_IDLE_TIMEOUT_MS,
+        ssrfPolicy: buildTelegramMediaSsrfPolicy(params.apiRoot),
+      }),
+    {
+      attempts: 2,
+      minDelayMs: 500,
+      maxDelayMs: 2000,
+      jitter: 0.2,
+      label: "telegram:downloadFile",
+      shouldRetry: isRetryableDownloadError,
+      onRetry: ({ attempt, maxAttempts }) =>
+        logVerbose(`telegram: file download retry ${attempt}/${maxAttempts}`),
+    },
+  );
   const originalName = params.telegramFileName ?? fetched.fileName ?? params.filePath;
   return saveMediaBuffer(
     fetched.buffer,

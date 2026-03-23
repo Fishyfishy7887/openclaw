@@ -82,6 +82,7 @@ Docs: https://docs.openclaw.ai
 - Web tools/Exa: add Exa as a bundled web-search plugin with Exa-native date filters, search-mode selection, and optional content extraction under `plugins.entries.exa.config.webSearch.*`. Thanks @V-Gutierrez and @vincentkoc.
 - CLI/hooks: route hook-pack install and update through `openclaw plugins`, keep `openclaw hooks` focused on hook visibility and per-hook controls, and show plugin-managed hook details in CLI output.
 - Build/memory tools: emit `dist/cli/memory-cli.js` as a stable core entry so runtime `memory_search` loading no longer depends on hashed `memory-cli-*` bundle names. (#51759) Thanks @oliviareid-svg.
+- Models/Gemini: add `models.providers.*.safetySettings` for `google-generative-ai` providers so Gemini safety thresholds can be configured from `openclaw.json` and applied on outbound requests. Fixes #27186 and #12008.
 
 ### Fixes
 

@@ -28,6 +28,50 @@ export type MonitorTransportParams = {
   eventDispatcher: Lark.EventDispatcher;
 };
 
+/**
+ * Reconnection policy for Feishu WebSocket connections.
+ * Aligned with Slack/Telegram patterns (2s initial, 30s max, 1.8x factor).
+ */
+const FEISHU_WS_RECONNECT_POLICY = {
+  initialMs: 2_000,
+  maxMs: 60_000,
+  factor: 1.8,
+  jitter: 0.25,
+} as const;
+
+function computeReconnectDelay(attempt: number): number {
+  const { initialMs, maxMs, factor, jitter } = FEISHU_WS_RECONNECT_POLICY;
+  const base = Math.min(initialMs * factor ** (attempt - 1), maxMs);
+  const jitterRange = base * jitter;
+  return base + (Math.random() * 2 - 1) * jitterRange;
+}
+
+function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<"slept" | "aborted"> {
+  if (signal?.aborted) return Promise.resolve("aborted");
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve("slept"), ms);
+    signal?.addEventListener(
+      "abort",
+      () => {
+        clearTimeout(timer);
+        resolve("aborted");
+      },
+      { once: true },
+    );
+  });
+}
+
+function isNonRecoverableFeishuError(err: unknown): boolean {
+  const msg = String(err);
+  return (
+    msg.includes("credentials not configured") ||
+    msg.includes("app_id") ||
+    msg.includes("invalid app") ||
+    msg.includes("app has been disabled") ||
+    msg.includes("app not exist")
+  );
+}
+
 function isFeishuWebhookPayload(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }
@@ -89,41 +133,64 @@ export async function monitorWebSocket({
   eventDispatcher,
 }: MonitorTransportParams): Promise<void> {
   const log = runtime?.log ?? console.log;
-  log(`feishu[${accountId}]: starting WebSocket connection...`);
+  const error = runtime?.error ?? console.error;
 
-  const wsClient = createFeishuWSClient(account);
-  wsClients.set(accountId, wsClient);
+  let reconnectAttempts = 0;
 
-  return new Promise((resolve, reject) => {
-    const cleanup = () => {
-      wsClients.delete(accountId);
-      botOpenIds.delete(accountId);
-      botNames.delete(accountId);
-    };
+  while (!abortSignal?.aborted) {
+    log(`feishu[${accountId}]: starting WebSocket connection...`);
 
-    const handleAbort = () => {
-      log(`feishu[${accountId}]: abort signal received, stopping`);
-      cleanup();
-      resolve();
-    };
-
-    if (abortSignal?.aborted) {
-      cleanup();
-      resolve();
-      return;
-    }
-
-    abortSignal?.addEventListener("abort", handleAbort, { once: true });
+    const wsClient = createFeishuWSClient(account);
+    wsClients.set(accountId, wsClient);
 
     try {
       wsClient.start({ eventDispatcher });
       log(`feishu[${accountId}]: WebSocket client started`);
+
+      // Reset attempt counter on successful start.
+      reconnectAttempts = 0;
+
+      // Wait until abort signal fires. The Lark SDK manages the connection
+      // internally; when it exhausts its own retries (typically 7 attempts)
+      // the start() promise settles and we fall through to the reconnect
+      // loop below. Intentional stops (gateway restart, config reload) fire
+      // the abort signal and exit the loop cleanly.
+      await new Promise<void>((resolve) => {
+        if (abortSignal?.aborted) {
+          resolve();
+          return;
+        }
+        abortSignal?.addEventListener("abort", () => resolve(), { once: true });
+      });
     } catch (err) {
-      cleanup();
-      abortSignal?.removeEventListener("abort", handleAbort);
-      reject(err);
+      // Non-recoverable errors (bad credentials, disabled app) should not retry.
+      if (isNonRecoverableFeishuError(err)) {
+        error(`feishu[${accountId}]: non-recoverable error, giving up: ${String(err)}`);
+        break;
+      }
+
+      reconnectAttempts += 1;
+      const delayMs = computeReconnectDelay(reconnectAttempts);
+      error(
+        `feishu[${accountId}]: WebSocket connection failed (attempt ${reconnectAttempts}), ` +
+          `retrying in ${Math.round(delayMs / 1000)}s: ${String(err)}`,
+      );
+
+      const result = await sleepWithAbort(delayMs, abortSignal);
+      if (result === "aborted") break;
+
+      continue;
+    } finally {
+      wsClients.delete(accountId);
+      botOpenIds.delete(accountId);
+      botNames.delete(accountId);
     }
-  });
+
+    // If we reach here, the abort signal fired during the await.
+    break;
+  }
+
+  log(`feishu[${accountId}]: WebSocket monitor stopped`);
 }
 
 export async function monitorWebhook({

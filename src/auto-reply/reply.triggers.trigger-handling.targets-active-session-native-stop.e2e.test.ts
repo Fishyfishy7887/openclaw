@@ -153,8 +153,7 @@ describe("trigger handling", () => {
       const errorCases = [
         {
           error: "sandbox is not defined.",
-          expected:
-            "⚠️ Agent failed before reply: sandbox is not defined.\nLogs: openclaw logs --follow",
+          expected: "⚠️ Agent failed before reply. Check `openclaw logs --follow` for details.",
         },
         {
           error: "Context window exceeded",

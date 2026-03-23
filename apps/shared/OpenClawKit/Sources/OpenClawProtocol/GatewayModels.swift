@@ -2582,6 +2582,7 @@ public struct ModelChoice: Codable, Sendable {
     public let id: String
     public let name: String
     public let provider: String
+    public let key: String?
     public let contextwindow: Int?
     public let reasoning: Bool?
 
@@ -2589,12 +2590,14 @@ public struct ModelChoice: Codable, Sendable {
         id: String,
         name: String,
         provider: String,
+        key: String?,
         contextwindow: Int?,
         reasoning: Bool?)
     {
         self.id = id
         self.name = name
         self.provider = provider
+        self.key = key
         self.contextwindow = contextwindow
         self.reasoning = reasoning
     }
@@ -2603,6 +2606,7 @@ public struct ModelChoice: Codable, Sendable {
         case id
         case name
         case provider
+        case key
         case contextwindow = "contextWindow"
         case reasoning
     }

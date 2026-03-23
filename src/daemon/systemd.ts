@@ -304,7 +304,8 @@ function isSystemctlBusUnavailable(detail: string): boolean {
     normalized.includes("failed to connect to user scope bus") ||
     normalized.includes("dbus_session_bus_address") ||
     normalized.includes("xdg_runtime_dir") ||
-    normalized.includes("no medium found")
+    normalized.includes("no medium found") ||
+    normalized.includes("transport endpoint is not connected")
   );
 }
 
@@ -381,7 +382,8 @@ function shouldFallbackToMachineUserScope(detail: string): boolean {
     normalized.includes("failed to connect to bus") ||
     normalized.includes("failed to connect to user scope bus") ||
     normalized.includes("dbus_session_bus_address") ||
-    normalized.includes("xdg_runtime_dir")
+    normalized.includes("xdg_runtime_dir") ||
+    normalized.includes("transport endpoint is not connected")
   );
 }
 

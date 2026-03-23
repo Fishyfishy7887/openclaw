@@ -28639,6 +28639,16 @@
       "hasChildren": false
     },
     {
+      "path": "channels.slack.accounts.*.channels.*.replyToMode",
+      "kind": "channel",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "hasChildren": false
+    },
+    {
       "path": "channels.slack.accounts.*.channels.*.requireMention",
       "kind": "channel",
       "type": "boolean",
@@ -29998,6 +30008,16 @@
       "path": "channels.slack.channels.*.enabled",
       "kind": "channel",
       "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "hasChildren": false
+    },
+    {
+      "path": "channels.slack.channels.*.replyToMode",
+      "kind": "channel",
+      "type": "string",
       "required": false,
       "deprecated": false,
       "sensitive": false,

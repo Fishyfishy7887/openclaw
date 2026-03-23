@@ -1,3 +1,4 @@
+import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { captureFullEnv } from "../test-utils/env.js";
 import { SUPERVISOR_HINT_ENV_VARS } from "./supervisor-markers.js";
@@ -5,9 +6,14 @@ import { SUPERVISOR_HINT_ENV_VARS } from "./supervisor-markers.js";
 const spawnMock = vi.hoisted(() => vi.fn());
 const triggerOpenClawRestartMock = vi.hoisted(() => vi.fn());
 const scheduleDetachedLaunchdRestartHandoffMock = vi.hoisted(() => vi.fn());
+const existsSyncMock = vi.hoisted(() => vi.fn());
+const resolveOpenClawPackageRootSyncMock = vi.hoisted(() => vi.fn());
 
 vi.mock("node:child_process", () => ({
   spawn: (...args: unknown[]) => spawnMock(...args),
+}));
+vi.mock("node:fs", () => ({
+  existsSync: (...args: unknown[]) => existsSyncMock(...args),
 }));
 vi.mock("./restart.js", () => ({
   triggerOpenClawRestart: (...args: unknown[]) => triggerOpenClawRestartMock(...args),
@@ -16,11 +22,16 @@ vi.mock("../daemon/launchd-restart-handoff.js", () => ({
   scheduleDetachedLaunchdRestartHandoff: (...args: unknown[]) =>
     scheduleDetachedLaunchdRestartHandoffMock(...args),
 }));
+vi.mock("./openclaw-root.js", () => ({
+  resolveOpenClawPackageRootSync: (...args: unknown[]) =>
+    resolveOpenClawPackageRootSyncMock(...args),
+}));
 
 import { restartGatewayProcessWithFreshPid } from "./process-respawn.js";
 
 const originalArgv = [...process.argv];
 const originalExecArgv = [...process.execArgv];
+const originalExecPathDescriptor = Object.getOwnPropertyDescriptor(process, "execPath");
 const envSnapshot = captureFullEnv();
 const originalPlatformDescriptor = Object.getOwnPropertyDescriptor(process, "platform");
 
@@ -42,6 +53,13 @@ afterEach(() => {
   triggerOpenClawRestartMock.mockClear();
   scheduleDetachedLaunchdRestartHandoffMock.mockReset();
   scheduleDetachedLaunchdRestartHandoffMock.mockReturnValue({ ok: true, pid: 8123 });
+  existsSyncMock.mockReset();
+  existsSyncMock.mockReturnValue(false);
+  resolveOpenClawPackageRootSyncMock.mockReset();
+  resolveOpenClawPackageRootSyncMock.mockReturnValue(null);
+  if (originalExecPathDescriptor) {
+    Object.defineProperty(process, "execPath", originalExecPathDescriptor);
+  }
   if (originalPlatformDescriptor) {
     Object.defineProperty(process, "platform", originalPlatformDescriptor);
   }
@@ -167,6 +185,349 @@ describe("restartGatewayProcessWithFreshPid", () => {
     expect(spawnMock).toHaveBeenCalledWith(
       process.execPath,
       ["--import", "tsx", "/repo/dist/index.js", "gateway", "run"],
+      expect.objectContaining({
+        detached: true,
+        stdio: "inherit",
+      }),
+    );
+  });
+
+  it("respawns via stable wrapper when a package root is known", () => {
+    delete process.env.OPENCLAW_NO_RESPAWN;
+    clearSupervisorHints();
+    setPlatform("linux");
+    const rootPath = path.join(path.parse(process.cwd()).root, "opt", "openclaw");
+    const wrapperPath = path.join(rootPath, "openclaw.mjs");
+    process.execArgv = ["--trace-warnings"];
+    process.argv = [
+      "/usr/local/bin/node",
+      path.join(rootPath, "dist", "entry.js"),
+      "gateway",
+      "--port",
+      "45123",
+    ];
+    resolveOpenClawPackageRootSyncMock.mockReturnValue(rootPath);
+    existsSyncMock.mockImplementation((value: unknown) => value === wrapperPath);
+    spawnMock.mockReturnValue({ pid: 4242, unref: vi.fn() });
+
+    const result = restartGatewayProcessWithFreshPid();
+
+    expect(result).toEqual({ mode: "spawned", pid: 4242 });
+    expect(spawnMock).toHaveBeenCalledWith(
+      process.execPath,
+      ["--trace-warnings", wrapperPath, "gateway", "--port", "45123"],
+      expect.objectContaining({
+        detached: true,
+        stdio: "inherit",
+      }),
+    );
+  });
+
+  it("respawns via scripts/run-node.mjs for source checkouts", () => {
+    delete process.env.OPENCLAW_NO_RESPAWN;
+    clearSupervisorHints();
+    setPlatform("linux");
+    const rootPath = path.join(path.parse(process.cwd()).root, "repo", "openclaw");
+    const runNodePath = path.join(rootPath, "scripts", "run-node.mjs");
+    const sourceEntryPath = path.join(rootPath, "src", "entry.ts");
+    const tsconfigPath = path.join(rootPath, "tsconfig.json");
+    process.execArgv = ["--trace-warnings"];
+    process.argv = ["/usr/local/bin/node", path.join(rootPath, "openclaw.mjs"), "--dev", "gateway"];
+    resolveOpenClawPackageRootSyncMock.mockReturnValue(rootPath);
+    existsSyncMock.mockImplementation(
+      (value: unknown) =>
+        value === runNodePath || value === sourceEntryPath || value === tsconfigPath,
+    );
+    spawnMock.mockReturnValue({ pid: 5151, unref: vi.fn() });
+    const cwdSpy = vi.spyOn(process, "cwd").mockReturnValue("/tmp/openclaw-runtime");
+
+    const result = restartGatewayProcessWithFreshPid();
+    cwdSpy.mockRestore();
+
+    expect(result).toEqual({ mode: "spawned", pid: 5151 });
+    expect(spawnMock).toHaveBeenCalledWith(
+      process.execPath,
+      ["--trace-warnings", runNodePath, "--dev", "gateway"],
+      expect.objectContaining({
+        cwd: "/tmp/openclaw-runtime",
+        detached: true,
+        env: expect.objectContaining({
+          OPENCLAW_RUNNER_RUNTIME_CWD: "/tmp/openclaw-runtime",
+        }),
+        stdio: "inherit",
+      }),
+    );
+  });
+
+  it("drops inspector flags from the intermediate run-node hop but forwards them to the final hop", () => {
+    delete process.env.OPENCLAW_NO_RESPAWN;
+    clearSupervisorHints();
+    setPlatform("linux");
+    const rootPath = path.join(path.parse(process.cwd()).root, "repo", "openclaw");
+    const runNodePath = path.join(rootPath, "scripts", "run-node.mjs");
+    const sourceEntryPath = path.join(rootPath, "src", "entry.ts");
+    const tsconfigPath = path.join(rootPath, "tsconfig.json");
+    process.execArgv = [
+      "--inspect=9229",
+      "--inspect-port",
+      "9230",
+      "--trace-warnings",
+      "--inspect-wait",
+      "--inspect-brk",
+    ];
+    process.argv = ["/usr/local/bin/node", path.join(rootPath, "openclaw.mjs"), "gateway"];
+    resolveOpenClawPackageRootSyncMock.mockReturnValue(rootPath);
+    existsSyncMock.mockImplementation(
+      (value: unknown) =>
+        value === runNodePath || value === sourceEntryPath || value === tsconfigPath,
+    );
+    spawnMock.mockReturnValue({ pid: 5151, unref: vi.fn() });
+    const cwdSpy = vi.spyOn(process, "cwd").mockReturnValue("/tmp/openclaw-runtime");
+
+    const result = restartGatewayProcessWithFreshPid();
+    cwdSpy.mockRestore();
+
+    expect(result).toEqual({ mode: "spawned", pid: 5151 });
+    expect(spawnMock).toHaveBeenCalledWith(
+      process.execPath,
+      ["--trace-warnings", runNodePath, "gateway"],
+      expect.objectContaining({
+        cwd: "/tmp/openclaw-runtime",
+        detached: true,
+        env: expect.objectContaining({
+          OPENCLAW_RUNNER_RUNTIME_CWD: "/tmp/openclaw-runtime",
+          OPENCLAW_RUNNER_FORWARDED_EXEC_ARGV: JSON.stringify([
+            "--inspect=9229",
+            "--inspect-port",
+            "9230",
+            "--trace-warnings",
+            "--inspect-wait",
+            "--inspect-brk",
+          ]),
+        }),
+        stdio: "inherit",
+      }),
+    );
+  });
+
+  it("forwards preload flags only to the final hop while keeping the original cwd", () => {
+    delete process.env.OPENCLAW_NO_RESPAWN;
+    clearSupervisorHints();
+    setPlatform("linux");
+    const rootPath = path.join(path.parse(process.cwd()).root, "repo", "openclaw");
+    const runNodePath = path.join(rootPath, "scripts", "run-node.mjs");
+    const sourceEntryPath = path.join(rootPath, "src", "entry.ts");
+    const tsconfigPath = path.join(rootPath, "tsconfig.json");
+    process.execArgv = ["--import", "./loader.mjs"];
+    process.argv = ["/usr/local/bin/node", path.join(rootPath, "openclaw.mjs"), "gateway"];
+    resolveOpenClawPackageRootSyncMock.mockReturnValue(rootPath);
+    existsSyncMock.mockImplementation(
+      (value: unknown) =>
+        value === runNodePath || value === sourceEntryPath || value === tsconfigPath,
+    );
+    spawnMock.mockReturnValue({ pid: 6161, unref: vi.fn() });
+    const cwdSpy = vi.spyOn(process, "cwd").mockReturnValue("/tmp/openclaw-runtime");
+
+    const result = restartGatewayProcessWithFreshPid();
+    cwdSpy.mockRestore();
+
+    expect(result).toEqual({ mode: "spawned", pid: 6161 });
+    expect(spawnMock).toHaveBeenCalledWith(
+      process.execPath,
+      [runNodePath, "gateway"],
+      expect.objectContaining({
+        cwd: "/tmp/openclaw-runtime",
+        detached: true,
+        env: expect.objectContaining({
+          OPENCLAW_RUNNER_FORWARDED_EXEC_ARGV: JSON.stringify(["--import", "./loader.mjs"]),
+          OPENCLAW_RUNNER_RUNTIME_CWD: "/tmp/openclaw-runtime",
+        }),
+        stdio: "inherit",
+      }),
+    );
+  });
+
+  it("rewrites pnpm versioned paths to the stable node_modules/openclaw wrapper", () => {
+    delete process.env.OPENCLAW_NO_RESPAWN;
+    clearSupervisorHints();
+    setPlatform("linux");
+    const srvRoot = path.join(path.parse(process.cwd()).root, "srv");
+    const stableWrapperPath = path.join(srvRoot, "node_modules", "openclaw", "openclaw.mjs");
+    process.execArgv = [];
+    process.argv = [
+      "/usr/local/bin/node",
+      path.join(
+        srvRoot,
+        "node_modules",
+        ".pnpm",
+        "openclaw@2026.3.14",
+        "node_modules",
+        "openclaw",
+        "dist",
+        "entry.js",
+      ),
+      "gateway",
+      "run",
+    ];
+    existsSyncMock.mockImplementation((value: unknown) => value === stableWrapperPath);
+    spawnMock.mockReturnValue({ pid: 5150, unref: vi.fn() });
+
+    const result = restartGatewayProcessWithFreshPid();
+
+    expect(result).toEqual({ mode: "spawned", pid: 5150 });
+    expect(spawnMock).toHaveBeenCalledWith(
+      process.execPath,
+      [stableWrapperPath, "gateway", "run"],
+      expect.objectContaining({
+        detached: true,
+        stdio: "inherit",
+      }),
+    );
+    expect(resolveOpenClawPackageRootSyncMock).not.toHaveBeenCalled();
+  });
+
+  it("routes pnpm-linked source trees through the wrapper respawn plan", () => {
+    delete process.env.OPENCLAW_NO_RESPAWN;
+    clearSupervisorHints();
+    setPlatform("linux");
+    const srvRoot = path.join(path.parse(process.cwd()).root, "srv");
+    const stableRoot = path.join(srvRoot, "node_modules", "openclaw");
+    const runNodePath = path.join(stableRoot, "scripts", "run-node.mjs");
+    const sourceEntryPath = path.join(stableRoot, "src", "entry.ts");
+    const tsconfigPath = path.join(stableRoot, "tsconfig.json");
+    process.execArgv = ["--inspect=9229", "--trace-warnings", "--import", "./loader.mjs"];
+    process.argv = [
+      "/usr/local/bin/node",
+      path.join(
+        srvRoot,
+        "node_modules",
+        ".pnpm",
+        "openclaw@2026.3.14",
+        "node_modules",
+        "openclaw",
+        "dist",
+        "entry.js",
+      ),
+      "gateway",
+    ];
+    existsSyncMock.mockImplementation(
+      (value: unknown) =>
+        value === runNodePath || value === sourceEntryPath || value === tsconfigPath,
+    );
+    spawnMock.mockReturnValue({ pid: 7171, unref: vi.fn() });
+    const cwdSpy = vi.spyOn(process, "cwd").mockReturnValue("/tmp/openclaw-runtime");
+
+    const result = restartGatewayProcessWithFreshPid();
+    cwdSpy.mockRestore();
+
+    expect(result).toEqual({ mode: "spawned", pid: 7171 });
+    expect(spawnMock).toHaveBeenCalledWith(
+      process.execPath,
+      ["--trace-warnings", runNodePath, "gateway"],
+      expect.objectContaining({
+        cwd: "/tmp/openclaw-runtime",
+        detached: true,
+        env: expect.objectContaining({
+          OPENCLAW_RUNNER_RUNTIME_CWD: "/tmp/openclaw-runtime",
+          OPENCLAW_RUNNER_FORWARDED_EXEC_ARGV: JSON.stringify([
+            "--inspect=9229",
+            "--trace-warnings",
+            "--import",
+            "./loader.mjs",
+          ]),
+        }),
+        stdio: "inherit",
+      }),
+    );
+    expect(resolveOpenClawPackageRootSyncMock).not.toHaveBeenCalled();
+  });
+
+  it("strips NODE_OPTIONS inspector and preload flags from the wrapper hop but forwards them to the final hop", () => {
+    delete process.env.OPENCLAW_NO_RESPAWN;
+    clearSupervisorHints();
+    setPlatform("linux");
+    const rootPath = path.join(path.parse(process.cwd()).root, "repo", "openclaw");
+    const runNodePath = path.join(rootPath, "scripts", "run-node.mjs");
+    const sourceEntryPath = path.join(rootPath, "src", "entry.ts");
+    const tsconfigPath = path.join(rootPath, "tsconfig.json");
+    process.execArgv = ["--trace-warnings"];
+    process.env.NODE_OPTIONS =
+      '--inspect=9229 --inspect-port 9230 --require "./loader.js" --max-old-space-size=4096';
+    process.argv = ["/usr/local/bin/node", path.join(rootPath, "openclaw.mjs"), "gateway"];
+    resolveOpenClawPackageRootSyncMock.mockReturnValue(rootPath);
+    existsSyncMock.mockImplementation(
+      (value: unknown) =>
+        value === runNodePath || value === sourceEntryPath || value === tsconfigPath,
+    );
+    spawnMock.mockReturnValue({ pid: 8181, unref: vi.fn() });
+    const cwdSpy = vi.spyOn(process, "cwd").mockReturnValue("/tmp/openclaw-runtime");
+
+    const result = restartGatewayProcessWithFreshPid();
+    cwdSpy.mockRestore();
+
+    expect(result).toEqual({ mode: "spawned", pid: 8181 });
+    expect(spawnMock).toHaveBeenCalledWith(
+      process.execPath,
+      ["--trace-warnings", runNodePath, "gateway"],
+      expect.objectContaining({
+        cwd: "/tmp/openclaw-runtime",
+        detached: true,
+        env: expect.objectContaining({
+          NODE_OPTIONS: "--max-old-space-size=4096",
+          OPENCLAW_RUNNER_FORWARDED_NODE_OPTIONS:
+            '--inspect=9229 --inspect-port 9230 --require "./loader.js" --max-old-space-size=4096',
+        }),
+        stdio: "inherit",
+      }),
+    );
+  });
+
+  it("keeps dev TypeScript entrypoints unchanged", () => {
+    delete process.env.OPENCLAW_NO_RESPAWN;
+    clearSupervisorHints();
+    setPlatform("linux");
+    process.execArgv = ["--import", "tsx"];
+    process.argv = ["/usr/local/bin/node", "/repo/src/entry.ts", "gateway", "run"];
+    spawnMock.mockReturnValue({ pid: 4242, unref: vi.fn() });
+
+    const result = restartGatewayProcessWithFreshPid();
+
+    expect(result).toEqual({ mode: "spawned", pid: 4242 });
+    expect(spawnMock).toHaveBeenCalledWith(
+      process.execPath,
+      ["--import", "tsx", "/repo/src/entry.ts", "gateway", "run"],
+      expect.objectContaining({
+        detached: true,
+        stdio: "inherit",
+      }),
+    );
+    expect(resolveOpenClawPackageRootSyncMock).not.toHaveBeenCalled();
+  });
+
+  it("keeps Bun-packaged gateways on a stable dist entrypoint instead of openclaw.mjs", () => {
+    delete process.env.OPENCLAW_NO_RESPAWN;
+    clearSupervisorHints();
+    setPlatform("linux");
+    if (originalExecPathDescriptor) {
+      Object.defineProperty(process, "execPath", {
+        ...originalExecPathDescriptor,
+        value: "/usr/local/bin/bun",
+      });
+    }
+    const rootPath = path.join(path.parse(process.cwd()).root, "opt", "openclaw");
+    const stableDistEntrypoint = path.join(rootPath, "dist", "entry.js");
+    process.execArgv = [];
+    process.argv = ["/usr/local/bin/bun", stableDistEntrypoint, "gateway", "run"];
+    resolveOpenClawPackageRootSyncMock.mockReturnValue(rootPath);
+    existsSyncMock.mockImplementation((value: unknown) => value === stableDistEntrypoint);
+    spawnMock.mockReturnValue({ pid: 6262, unref: vi.fn() });
+
+    const result = restartGatewayProcessWithFreshPid();
+
+    expect(result).toEqual({ mode: "spawned", pid: 6262 });
+    expect(spawnMock).toHaveBeenCalledWith(
+      "/usr/local/bin/bun",
+      [stableDistEntrypoint, "gateway", "run"],
       expect.objectContaining({
         detached: true,
         stdio: "inherit",

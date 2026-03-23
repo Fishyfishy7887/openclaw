@@ -9,6 +9,8 @@ import { runRuntimePostBuild } from "./runtime-postbuild.mjs";
 
 const buildScript = "scripts/tsdown-build.mjs";
 const compilerArgs = [buildScript, "--no-clean"];
+const OPENCLAW_RUNNER_FORWARDED_EXEC_ARGV = "OPENCLAW_RUNNER_FORWARDED_EXEC_ARGV";
+const OPENCLAW_RUNNER_FORWARDED_NODE_OPTIONS = "OPENCLAW_RUNNER_FORWARDED_NODE_OPTIONS";
 
 const runNodeSourceRoots = ["src", "extensions"];
 const runNodeConfigFiles = ["tsconfig.json", "package.json", "tsdown.config.ts"];
@@ -128,7 +130,7 @@ const readGitStatus = (deps) => {
       "git",
       ["status", "--porcelain", "--untracked-files=normal", "--", ...runNodeWatchedPaths],
       {
-        cwd: deps.cwd,
+        cwd: deps.packageRoot,
         encoding: "utf8",
         stdio: ["ignore", "pipe", "ignore"],
       },
@@ -239,12 +241,66 @@ const logRunner = (message, deps) => {
   deps.stderr.write(`[openclaw] ${message}\n`);
 };
 
+const resolveRuntimeCwd = (deps) => {
+  const runtimeCwd = deps.env.OPENCLAW_RUNNER_RUNTIME_CWD;
+  if (typeof runtimeCwd === "string" && runtimeCwd.trim()) {
+    return runtimeCwd;
+  }
+  return deps.cwd;
+};
+
+const resolvePackageRoot = (deps) => {
+  const scriptPath = deps.scriptPath;
+  if (typeof scriptPath === "string" && scriptPath.trim()) {
+    // The wrapper may be invoked from outside the repo root during restart, so
+    // derive the package root from the wrapper path instead of the process cwd.
+    return path.resolve(path.dirname(scriptPath), "..");
+  }
+  return deps.cwd;
+};
+
+const resolveForwardedExecArgv = (env) => {
+  const rawValue = env?.[OPENCLAW_RUNNER_FORWARDED_EXEC_ARGV];
+  if (typeof rawValue !== "string" || rawValue.trim().length === 0) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(rawValue);
+    if (!Array.isArray(parsed)) {
+      return null;
+    }
+    return parsed.map((value) => String(value));
+  } catch {
+    return null;
+  }
+};
+
+const resolveForwardedNodeOptions = (env) => {
+  const rawValue = env?.[OPENCLAW_RUNNER_FORWARDED_NODE_OPTIONS];
+  if (typeof rawValue !== "string" || rawValue.trim().length === 0) {
+    return undefined;
+  }
+  return rawValue;
+};
+
 const runOpenClaw = async (deps) => {
-  const nodeProcess = deps.spawn(deps.execPath, ["openclaw.mjs", ...deps.args], {
-    cwd: deps.cwd,
-    env: deps.env,
-    stdio: "inherit",
-  });
+  const childEnv = { ...deps.env };
+  delete childEnv.OPENCLAW_RUNNER_RUNTIME_CWD;
+  delete childEnv.OPENCLAW_RUNNER_FORWARDED_EXEC_ARGV;
+  const forwardedNodeOptions = resolveForwardedNodeOptions(childEnv);
+  delete childEnv.OPENCLAW_RUNNER_FORWARDED_NODE_OPTIONS;
+  if (forwardedNodeOptions) {
+    childEnv.NODE_OPTIONS = forwardedNodeOptions;
+  }
+  const nodeProcess = deps.spawn(
+    deps.execPath,
+    [...deps.execArgv, path.join(deps.packageRoot, "openclaw.mjs"), ...deps.args],
+    {
+      cwd: resolveRuntimeCwd(deps),
+      env: childEnv,
+      stdio: "inherit",
+    },
+  );
   const res = await new Promise((resolve) => {
     nodeProcess.on("exit", (exitCode, exitSignal) => {
       resolve({ exitCode, exitSignal });
@@ -258,7 +314,7 @@ const runOpenClaw = async (deps) => {
 
 const syncRuntimeArtifacts = (deps) => {
   try {
-    runRuntimePostBuild({ cwd: deps.cwd });
+    runRuntimePostBuild({ cwd: deps.packageRoot });
   } catch (error) {
     logRunner(
       `Failed to write runtime build artifacts: ${error?.message ?? "unknown error"}`,
@@ -282,26 +338,44 @@ const writeBuildStamp = (deps) => {
   }
 };
 
+/**
+ * @param {{
+ *   spawn?: typeof spawn,
+ *   spawnSync?: typeof spawnSync,
+ *   fs?: typeof fs,
+ *   stderr?: NodeJS.WriteStream,
+ *   execPath?: string,
+ *   execArgv?: string[],
+ *   cwd?: string,
+ *   scriptPath?: string | null,
+ *   args?: string[],
+ *   env?: NodeJS.ProcessEnv,
+ * }} [params={}]
+ */
 export async function runNodeMain(params = {}) {
+  const env = params.env ? { ...params.env } : { ...process.env };
   const deps = {
     spawn: params.spawn ?? spawn,
     spawnSync: params.spawnSync ?? spawnSync,
     fs: params.fs ?? fs,
     stderr: params.stderr ?? process.stderr,
     execPath: params.execPath ?? process.execPath,
+    execArgv: params.execArgv ?? resolveForwardedExecArgv(env) ?? process.execArgv,
     cwd: params.cwd ?? process.cwd(),
+    scriptPath: params.scriptPath ?? (params.cwd ? null : process.argv[1]),
     args: params.args ?? process.argv.slice(2),
-    env: params.env ? { ...params.env } : { ...process.env },
+    env,
   };
 
-  deps.distRoot = path.join(deps.cwd, "dist");
+  deps.packageRoot = resolvePackageRoot(deps);
+  deps.distRoot = path.join(deps.packageRoot, "dist");
   deps.distEntry = path.join(deps.distRoot, "/entry.js");
   deps.buildStampPath = path.join(deps.distRoot, ".buildstamp");
   deps.sourceRoots = runNodeSourceRoots.map((sourceRoot) => ({
     name: sourceRoot,
-    path: path.join(deps.cwd, sourceRoot),
+    path: path.join(deps.packageRoot, sourceRoot),
   }));
-  deps.configFiles = runNodeConfigFiles.map((filePath) => path.join(deps.cwd, filePath));
+  deps.configFiles = runNodeConfigFiles.map((filePath) => path.join(deps.packageRoot, filePath));
 
   if (!shouldBuild(deps)) {
     if (!syncRuntimeArtifacts(deps)) {
@@ -314,7 +388,7 @@ export async function runNodeMain(params = {}) {
   const buildCmd = deps.execPath;
   const buildArgs = compilerArgs;
   const build = deps.spawn(buildCmd, buildArgs, {
-    cwd: deps.cwd,
+    cwd: deps.packageRoot,
     env: deps.env,
     stdio: "inherit",
   });

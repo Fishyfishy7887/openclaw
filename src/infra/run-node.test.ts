@@ -38,6 +38,14 @@ function expectedBuildSpawn() {
   return [process.execPath, "scripts/tsdown-build.mjs", "--no-clean"];
 }
 
+function expectedOpenClawSpawn(
+  packageRoot: string,
+  args: string[],
+  execArgv: string[] = process.execArgv,
+) {
+  return [process.execPath, ...execArgv, path.join(packageRoot, "openclaw.mjs"), ...args];
+}
+
 describe("run-node script", () => {
   it.runIf(process.platform !== "win32")(
     "preserves control-ui assets by building with tsdown --no-clean",
@@ -91,7 +99,7 @@ describe("run-node script", () => {
         await expect(fs.readFile(indexPath, "utf-8")).resolves.toContain("sentinel");
         expect(nodeCalls).toEqual([
           [process.execPath, "scripts/tsdown-build.mjs", "--no-clean"],
-          [process.execPath, "openclaw.mjs", "--version"],
+          expectedOpenClawSpawn(tmp, ["--version"]),
         ]);
       });
     },
@@ -144,10 +152,7 @@ describe("run-node script", () => {
       });
 
       expect(exitCode).toBe(0);
-      expect(spawnCalls).toEqual([
-        expectedBuildSpawn(),
-        [process.execPath, "openclaw.mjs", "status"],
-      ]);
+      expect(spawnCalls).toEqual([expectedBuildSpawn(), expectedOpenClawSpawn(tmp, ["status"])]);
 
       await expect(
         fs.readFile(path.join(tmp, "dist", "plugin-sdk", "root-alias.cjs"), "utf-8"),
@@ -161,6 +166,318 @@ describe("run-node script", () => {
         fs.readFile(path.join(tmp, "dist", "extensions", "demo", "package.json"), "utf-8"),
       ).resolves.toContain(
         '"extensions": [\n      "./src/index.js",\n      "./nested/entry.js"\n    ]',
+      );
+    });
+  });
+
+  it("preserves runtime cwd overrides while building from the package root", async () => {
+    await withTempDir(async (tmp) => {
+      await writeRuntimePostBuildScaffold(tmp);
+
+      const spawnCalls: Array<{
+        cmd: string;
+        args: string[];
+        cwd: string | undefined;
+        env: NodeJS.ProcessEnv | undefined;
+      }> = [];
+      const spawn = (cmd: string, args: string[], options: unknown) => {
+        const spawnOptions = options as { cwd?: string; env?: NodeJS.ProcessEnv } | undefined;
+        spawnCalls.push({
+          cmd,
+          args,
+          cwd: spawnOptions?.cwd,
+          env: spawnOptions?.env,
+        });
+        return createExitedProcess(0);
+      };
+
+      const exitCode = await runNodeMain({
+        cwd: tmp,
+        args: ["gateway"],
+        env: {
+          ...process.env,
+          OPENCLAW_FORCE_BUILD: "1",
+          OPENCLAW_RUNNER_LOG: "0",
+          OPENCLAW_RUNNER_RUNTIME_CWD: "/tmp/openclaw-runtime",
+        },
+        spawn,
+        execPath: process.execPath,
+        platform: process.platform,
+      });
+
+      expect(exitCode).toBe(0);
+      expect(spawnCalls).toHaveLength(2);
+      expect(spawnCalls[0]).toMatchObject({
+        cmd: process.execPath,
+        args: ["scripts/tsdown-build.mjs", "--no-clean"],
+        cwd: tmp,
+      });
+      expect(spawnCalls[1]).toMatchObject({
+        cmd: process.execPath,
+        args: [...process.execArgv, path.join(tmp, "openclaw.mjs"), "gateway"],
+        cwd: "/tmp/openclaw-runtime",
+      });
+      expect(spawnCalls[1]?.env?.OPENCLAW_RUNNER_RUNTIME_CWD).toBeUndefined();
+    });
+  });
+
+  it("builds from the wrapper package root even when runtime cwd is external", async () => {
+    await withTempDir(async (tmp) => {
+      await writeRuntimePostBuildScaffold(tmp);
+      const runtimeCwd = path.join(tmp, "runtime");
+      await fs.mkdir(runtimeCwd, { recursive: true });
+
+      const spawnCalls: Array<{
+        cmd: string;
+        args: string[];
+        cwd: string | undefined;
+      }> = [];
+      const spawn = (cmd: string, args: string[], options: unknown) => {
+        const spawnOptions = options as { cwd?: string } | undefined;
+        spawnCalls.push({
+          cmd,
+          args,
+          cwd: spawnOptions?.cwd,
+        });
+        return createExitedProcess(0);
+      };
+
+      const exitCode = await runNodeMain({
+        cwd: runtimeCwd,
+        scriptPath: path.join(tmp, "scripts", "run-node.mjs"),
+        args: ["gateway"],
+        env: {
+          ...process.env,
+          OPENCLAW_FORCE_BUILD: "1",
+          OPENCLAW_RUNNER_LOG: "0",
+        },
+        spawn,
+        execPath: process.execPath,
+        platform: process.platform,
+      });
+
+      expect(exitCode).toBe(0);
+      expect(spawnCalls).toEqual([
+        {
+          cmd: process.execPath,
+          args: ["scripts/tsdown-build.mjs", "--no-clean"],
+          cwd: tmp,
+        },
+        {
+          cmd: process.execPath,
+          args: [...process.execArgv, path.join(tmp, "openclaw.mjs"), "gateway"],
+          cwd: runtimeCwd,
+        },
+      ]);
+    });
+  });
+
+  it("forwards execArgv to the final openclaw process", async () => {
+    await withTempDir(async (tmp) => {
+      await writeRuntimePostBuildScaffold(tmp);
+
+      const spawnCalls: string[][] = [];
+      const spawn = (cmd: string, args: string[]) => {
+        spawnCalls.push([cmd, ...args]);
+        return createExitedProcess(0);
+      };
+
+      const exitCode = await runNodeMain({
+        cwd: tmp,
+        execArgv: ["--max-old-space-size=4096", "--trace-warnings"],
+        args: ["gateway"],
+        env: {
+          ...process.env,
+          OPENCLAW_FORCE_BUILD: "1",
+          OPENCLAW_RUNNER_LOG: "0",
+        },
+        spawn,
+        execPath: process.execPath,
+        platform: process.platform,
+      });
+
+      expect(exitCode).toBe(0);
+      expect(spawnCalls).toEqual([
+        expectedBuildSpawn(),
+        expectedOpenClawSpawn(tmp, ["gateway"], ["--max-old-space-size=4096", "--trace-warnings"]),
+      ]);
+    });
+  });
+
+  it("prefers forwarded execArgv from env over the intermediate wrapper process flags", async () => {
+    await withTempDir(async (tmp) => {
+      await writeRuntimePostBuildScaffold(tmp);
+
+      const spawnCalls: Array<{
+        cmd: string;
+        args: string[];
+        env: NodeJS.ProcessEnv | undefined;
+      }> = [];
+      const spawn = (cmd: string, args: string[], options: unknown) => {
+        const spawnOptions = options as { env?: NodeJS.ProcessEnv } | undefined;
+        spawnCalls.push({
+          cmd,
+          args,
+          env: spawnOptions?.env,
+        });
+        return createExitedProcess(0);
+      };
+
+      const forwardedExecArgv = ["--inspect=9229", "--trace-warnings"];
+      const exitCode = await runNodeMain({
+        cwd: tmp,
+        args: ["gateway"],
+        env: {
+          ...process.env,
+          OPENCLAW_FORCE_BUILD: "1",
+          OPENCLAW_RUNNER_LOG: "0",
+          OPENCLAW_RUNNER_FORWARDED_EXEC_ARGV: JSON.stringify(forwardedExecArgv),
+        },
+        spawn,
+        execPath: process.execPath,
+        platform: process.platform,
+      });
+
+      expect(exitCode).toBe(0);
+      expect(spawnCalls).toEqual([
+        {
+          cmd: process.execPath,
+          args: ["scripts/tsdown-build.mjs", "--no-clean"],
+          env: expect.objectContaining({
+            OPENCLAW_RUNNER_FORWARDED_EXEC_ARGV: JSON.stringify(forwardedExecArgv),
+          }),
+        },
+        {
+          cmd: process.execPath,
+          args: [...forwardedExecArgv, path.join(tmp, "openclaw.mjs"), "gateway"],
+          env: expect.not.objectContaining({
+            OPENCLAW_RUNNER_FORWARDED_EXEC_ARGV: expect.any(String),
+          }),
+        },
+      ]);
+    });
+  });
+
+  it("preserves forwarded preload flags for the final openclaw process", async () => {
+    await withTempDir(async (tmp) => {
+      await writeRuntimePostBuildScaffold(tmp);
+
+      const spawnCalls: Array<{
+        cmd: string;
+        args: string[];
+        env: NodeJS.ProcessEnv | undefined;
+      }> = [];
+      const spawn = (cmd: string, args: string[], options: unknown) => {
+        const spawnOptions = options as { env?: NodeJS.ProcessEnv } | undefined;
+        spawnCalls.push({
+          cmd,
+          args,
+          env: spawnOptions?.env,
+        });
+        return createExitedProcess(0);
+      };
+
+      const forwardedExecArgv = ["--import", "./loader.mjs", "--trace-warnings"];
+      const originalExecArgv = [...process.execArgv];
+      process.execArgv = ["--trace-warnings"];
+      let exitCode: number;
+      try {
+        exitCode = await runNodeMain({
+          cwd: tmp,
+          args: ["gateway"],
+          env: {
+            ...process.env,
+            OPENCLAW_FORCE_BUILD: "1",
+            OPENCLAW_RUNNER_LOG: "0",
+            OPENCLAW_RUNNER_FORWARDED_EXEC_ARGV: JSON.stringify(forwardedExecArgv),
+          },
+          spawn,
+          execPath: process.execPath,
+          platform: process.platform,
+        });
+      } finally {
+        process.execArgv = originalExecArgv;
+      }
+
+      expect(exitCode).toBe(0);
+      expect(spawnCalls).toEqual([
+        {
+          cmd: process.execPath,
+          args: ["scripts/tsdown-build.mjs", "--no-clean"],
+          env: expect.objectContaining({
+            OPENCLAW_RUNNER_FORWARDED_EXEC_ARGV: JSON.stringify(forwardedExecArgv),
+          }),
+        },
+        {
+          cmd: process.execPath,
+          args: [...forwardedExecArgv, path.join(tmp, "openclaw.mjs"), "gateway"],
+          env: expect.not.objectContaining({
+            OPENCLAW_RUNNER_FORWARDED_EXEC_ARGV: expect.any(String),
+          }),
+        },
+      ]);
+    });
+  });
+
+  it("restores forwarded NODE_OPTIONS for the final openclaw process only", async () => {
+    await withTempDir(async (tmp) => {
+      await writeRuntimePostBuildScaffold(tmp);
+
+      const spawnCalls: Array<{
+        cmd: string;
+        args: string[];
+        env: NodeJS.ProcessEnv | undefined;
+      }> = [];
+      const spawn = (cmd: string, args: string[], options: unknown) => {
+        const spawnOptions = options as { env?: NodeJS.ProcessEnv } | undefined;
+        spawnCalls.push({
+          cmd,
+          args,
+          env: spawnOptions?.env,
+        });
+        return createExitedProcess(0);
+      };
+
+      const forwardedNodeOptions =
+        '--inspect=9229 --require "./loader.js" --max-old-space-size=4096';
+      const exitCode = await runNodeMain({
+        cwd: tmp,
+        args: ["gateway"],
+        execArgv: [],
+        env: {
+          ...process.env,
+          NODE_OPTIONS: "--max-old-space-size=4096",
+          OPENCLAW_FORCE_BUILD: "1",
+          OPENCLAW_RUNNER_LOG: "0",
+          OPENCLAW_RUNNER_FORWARDED_NODE_OPTIONS: forwardedNodeOptions,
+        },
+        spawn,
+        execPath: process.execPath,
+        platform: process.platform,
+      });
+
+      expect(exitCode).toBe(0);
+      expect(spawnCalls).toEqual([
+        {
+          cmd: process.execPath,
+          args: ["scripts/tsdown-build.mjs", "--no-clean"],
+          env: expect.objectContaining({
+            NODE_OPTIONS: "--max-old-space-size=4096",
+            OPENCLAW_RUNNER_FORWARDED_NODE_OPTIONS: forwardedNodeOptions,
+          }),
+        },
+        {
+          cmd: process.execPath,
+          args: [path.join(tmp, "openclaw.mjs"), "gateway"],
+          env: expect.objectContaining({
+            NODE_OPTIONS: forwardedNodeOptions,
+          }),
+        },
+      ]);
+      expect(spawnCalls[1]?.env).not.toEqual(
+        expect.objectContaining({
+          OPENCLAW_RUNNER_FORWARDED_NODE_OPTIONS: expect.any(String),
+        }),
       );
     });
   });
@@ -218,7 +535,7 @@ describe("run-node script", () => {
       });
 
       expect(exitCode).toBe(0);
-      expect(spawnCalls).toEqual([[process.execPath, "openclaw.mjs", "status"]]);
+      expect(spawnCalls).toEqual([expectedOpenClawSpawn(tmp, ["status"])]);
     });
   });
 
@@ -293,10 +610,7 @@ describe("run-node script", () => {
       });
 
       expect(exitCode).toBe(0);
-      expect(spawnCalls).toEqual([
-        expectedBuildSpawn(),
-        [process.execPath, "openclaw.mjs", "status"],
-      ]);
+      expect(spawnCalls).toEqual([expectedBuildSpawn(), expectedOpenClawSpawn(tmp, ["status"])]);
     });
   });
 
@@ -364,7 +678,7 @@ describe("run-node script", () => {
       });
 
       expect(exitCode).toBe(0);
-      expect(spawnCalls).toEqual([[process.execPath, "openclaw.mjs", "status"]]);
+      expect(spawnCalls).toEqual([expectedOpenClawSpawn(tmp, ["status"])]);
       await expect(fs.readFile(distPackagePath, "utf-8")).resolves.toContain('"./index.js"');
     });
   });
@@ -428,7 +742,7 @@ describe("run-node script", () => {
       });
 
       expect(exitCode).toBe(0);
-      expect(spawnCalls).toEqual([[process.execPath, "openclaw.mjs", "status"]]);
+      expect(spawnCalls).toEqual([expectedOpenClawSpawn(tmp, ["status"])]);
     });
   });
 
@@ -498,7 +812,7 @@ describe("run-node script", () => {
       });
 
       expect(exitCode).toBe(0);
-      expect(spawnCalls).toEqual([[process.execPath, "openclaw.mjs", "status"]]);
+      expect(spawnCalls).toEqual([expectedOpenClawSpawn(tmp, ["status"])]);
       await expect(
         fs.readFile(distManifestPath, "utf-8").then((raw) => JSON.parse(raw)),
       ).resolves.toMatchObject({
@@ -567,7 +881,7 @@ describe("run-node script", () => {
       });
 
       expect(exitCode).toBe(0);
-      expect(spawnCalls).toEqual([[process.execPath, "openclaw.mjs", "status"]]);
+      expect(spawnCalls).toEqual([expectedOpenClawSpawn(tmp, ["status"])]);
       await expect(
         fs.readFile(distManifestPath, "utf-8").then((raw) => JSON.parse(raw)),
       ).resolves.toMatchObject({
@@ -642,7 +956,7 @@ describe("run-node script", () => {
       });
 
       expect(exitCode).toBe(0);
-      expect(spawnCalls).toEqual([[process.execPath, "openclaw.mjs", "status"]]);
+      expect(spawnCalls).toEqual([expectedOpenClawSpawn(tmp, ["status"])]);
       await expect(fs.access(distManifestPath)).rejects.toThrow();
       await expect(fs.access(distPackagePath)).rejects.toThrow();
     });
@@ -701,7 +1015,7 @@ describe("run-node script", () => {
       });
 
       expect(exitCode).toBe(0);
-      expect(spawnCalls).toEqual([[process.execPath, "openclaw.mjs", "status"]]);
+      expect(spawnCalls).toEqual([expectedOpenClawSpawn(tmp, ["status"])]);
     });
   });
 
@@ -762,10 +1076,7 @@ describe("run-node script", () => {
       });
 
       expect(exitCode).toBe(0);
-      expect(spawnCalls).toEqual([
-        expectedBuildSpawn(),
-        [process.execPath, "openclaw.mjs", "status"],
-      ]);
+      expect(spawnCalls).toEqual([expectedBuildSpawn(), expectedOpenClawSpawn(tmp, ["status"])]);
     });
   });
 });

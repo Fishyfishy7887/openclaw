@@ -5,7 +5,7 @@ import {
   normalizeConversationText,
   parseTelegramChatIdFromTarget,
 } from "../../acp/conversation-id.js";
-import { resolveSessionAgentId } from "../../agents/agent-scope.js";
+import { resolveAgentWorkspaceDir, resolveSessionAgentId } from "../../agents/agent-scope.js";
 import { clearBootstrapSnapshotOnSessionRollover } from "../../agents/bootstrap-cache.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
 import type { OpenClawConfig } from "../../config/config.js";
@@ -30,6 +30,7 @@ import {
 } from "../../config/sessions/types.js";
 import type { TtsAutoMode } from "../../config/types.tts.js";
 import { archiveSessionTranscripts } from "../../gateway/session-archive.fs.js";
+import { createInternalHookEvent, triggerInternalHook } from "../../hooks/internal-hooks.js";
 import { resolveConversationIdFromTargets } from "../../infra/outbound/conversation-id.js";
 import { deliverSessionMaintenanceWarning } from "../../infra/session-maintenance-warning.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
@@ -51,6 +52,8 @@ import { forkSessionFromParent, resolveParentForkMaxTokens } from "./session-for
 import { buildSessionEndHookPayload, buildSessionStartHookPayload } from "./session-hooks.js";
 
 const log = createSubsystemLogger("session-init");
+
+type AutomaticSessionResetAction = "daily_reset" | "idle_reset";
 
 export type SessionInitResult = {
   sessionCtx: TemplateContext;
@@ -164,6 +167,28 @@ function resolveBoundAcpSessionForReset(params: {
     skipConfiguredFallbackWhenActiveSessionNonAcp: true,
     fallbackToActiveAcpWhenUnbound: false,
   });
+}
+
+function resolveAutomaticSessionResetAction(params: {
+  updatedAt: number;
+  now: number;
+  dailyResetAt?: number;
+  idleExpiresAt?: number;
+  resetTriggered: boolean;
+}): AutomaticSessionResetAction | undefined {
+  if (params.resetTriggered) {
+    return undefined;
+  }
+  const staleDaily =
+    typeof params.dailyResetAt === "number" && params.updatedAt < params.dailyResetAt;
+  const staleIdle = typeof params.idleExpiresAt === "number" && params.now > params.idleExpiresAt;
+  if (staleIdle) {
+    return "idle_reset";
+  }
+  if (staleDaily) {
+    return "daily_reset";
+  }
+  return undefined;
 }
 
 export async function initSessionState(params: {
@@ -341,9 +366,19 @@ export async function initSessionState(params: {
     resetType,
     resetOverride: channelReset,
   });
-  const freshEntry = entry
-    ? evaluateSessionFreshness({ updatedAt: entry.updatedAt, now, policy: resetPolicy }).fresh
-    : false;
+  const freshness = entry
+    ? evaluateSessionFreshness({ updatedAt: entry.updatedAt, now, policy: resetPolicy })
+    : undefined;
+  const freshEntry = freshness?.fresh ?? false;
+  const automaticResetAction = entry
+    ? resolveAutomaticSessionResetAction({
+        updatedAt: entry.updatedAt,
+        now,
+        dailyResetAt: freshness?.dailyResetAt,
+        idleExpiresAt: freshness?.idleExpiresAt,
+        resetTriggered,
+      })
+    : undefined;
   // Capture the current session entry before any reset so its transcript can be
   // archived afterward.  We need to do this for both explicit resets (/new, /reset)
   // and for scheduled/daily resets where the session has become stale (!freshEntry).
@@ -567,6 +602,20 @@ export async function initSessionState(params: {
         }),
     },
   );
+
+  if (automaticResetAction && previousSessionEntry) {
+    const source =
+      ctx.OriginatingChannel?.trim() || ctx.Surface?.trim() || ctx.Provider?.trim() || undefined;
+    await triggerInternalHook(
+      createInternalHookEvent("session", automaticResetAction, sessionKey, {
+        cfg,
+        commandSource: source,
+        previousSessionEntry,
+        sessionEntry,
+        workspaceDir: resolveAgentWorkspaceDir(cfg, agentId),
+      }),
+    );
+  }
 
   // Archive old transcript so it doesn't accumulate on disk (#14869).
   if (previousSessionEntry?.sessionId) {

@@ -74,6 +74,10 @@ import {
   validateGeminiTurns,
 } from "../../pi-embedded-helpers.js";
 import { subscribeEmbeddedPiSession } from "../../pi-embedded-subscribe.js";
+import {
+  promoteMinimaxToolCallsToBlocks,
+  promoteThinkingTagsToBlocks,
+} from "../../pi-embedded-utils.js";
 import { createPreparedEmbeddedPiSettingsManager } from "../../pi-project-settings.js";
 import { applyPiAutoCompactionGuard } from "../../pi-settings.js";
 import { toClientToolDefinitions } from "../../pi-tool-definition-adapter.js";
@@ -1307,6 +1311,97 @@ function shouldRepairMalformedAnthropicToolCallArguments(provider?: string): boo
   return normalizeProviderId(provider ?? "") === "kimi";
 }
 
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const castAny = (v: any): any => v;
+
+/**
+ * Intercept assistant response stream and promote MiniMax XML tool calls to structured blocks.
+ */
+export function wrapStreamPromoteMinimaxXmlToolCalls(baseFn: StreamFn): StreamFn {
+  return (model, context, options) => {
+    const response = baseFn(model, context, options);
+    if (response instanceof Promise) {
+      return (response as Promise<unknown>).then((res) =>
+        wrapStreamEventsForMinimax(res),
+      ) as unknown as ReturnType<StreamFn>;
+    }
+    return wrapStreamEventsForMinimax(response) as ReturnType<StreamFn>;
+  };
+}
+
+function wrapStreamEventsForMinimax(response: unknown): unknown {
+  if (!response || typeof response !== "object" || !("on" in response)) {
+    return response;
+  }
+
+  const stream = response as unknown as ReturnType<typeof streamSimple>;
+
+  // Patch .on() for event emitters
+  const originalOn = castAny(stream).on.bind(stream);
+  castAny(stream).on = (event: string, listener: (...args: unknown[]) => void) => {
+    if (event === "message_end") {
+      const originalListener = listener;
+      const interceptor = (evt: unknown) => {
+        const message = (evt as { message?: AgentMessage })?.message;
+        if (message?.role === "assistant") {
+          // IMPORTANT: Promote thinking tags FIRST. MiniMax XML tool calls can be
+          // nested inside thinking tags. If we promote XML first, it splits the
+          // text block and breaks thinking tag recognition.
+          const msg = castAny(message);
+          promoteThinkingTagsToBlocks(msg);
+          promoteMinimaxToolCallsToBlocks(msg);
+        }
+        return originalListener(evt);
+      };
+      return originalOn(event, interceptor as unknown as (...args: unknown[]) => void);
+    }
+    return originalOn(event, listener);
+  };
+
+  // Patch .result() for the final message promise
+  const originalResult = stream.result.bind(stream);
+  stream.result = async () => {
+    const message = await originalResult();
+    if (message?.role === "assistant") {
+      const msg = castAny(message);
+      promoteThinkingTagsToBlocks(msg);
+      promoteMinimaxToolCallsToBlocks(msg);
+    }
+    return message;
+  };
+
+  // Patch async iterator for consumers reading deltas
+  const originalAsyncIterator = stream[Symbol.asyncIterator].bind(stream);
+  castAny(stream)[Symbol.asyncIterator] = function () {
+    const iterator = originalAsyncIterator();
+    return {
+      async next() {
+        const result = await iterator.next();
+        if (!result.done && result.value && typeof result.value === "object") {
+          const event = result.value as { type?: string; message?: unknown };
+          if (event.type === "message_end") {
+            const message = event.message as AgentMessage;
+            if (message?.role === "assistant") {
+              const msg = castAny(message);
+              promoteThinkingTagsToBlocks(msg);
+              promoteMinimaxToolCallsToBlocks(msg);
+            }
+          }
+        }
+        return result;
+      },
+      async return(value?: unknown) {
+        return iterator.return?.(value) ?? { done: true as const, value: undefined };
+      },
+      async throw(error?: unknown) {
+        return iterator.throw?.(error) ?? { done: true as const, value: undefined };
+      },
+    };
+  };
+
+  return stream;
+}
+
 // ---------------------------------------------------------------------------
 // xAI / Grok: decode HTML entities in tool call arguments
 // ---------------------------------------------------------------------------
@@ -2369,6 +2464,13 @@ export async function runEmbeddedAttempt(
         shouldRepairMalformedAnthropicToolCallArguments(params.provider)
       ) {
         activeSession.agent.streamFn = wrapStreamFnRepairMalformedToolCallArguments(
+          activeSession.agent.streamFn,
+        );
+      }
+
+      const normalizedProvider = normalizeProviderId(params.provider);
+      if (normalizedProvider === "minimax-portal" || normalizedProvider === "minimax") {
+        activeSession.agent.streamFn = wrapStreamPromoteMinimaxXmlToolCalls(
           activeSession.agent.streamFn,
         );
       }

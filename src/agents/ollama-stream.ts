@@ -9,6 +9,7 @@ import type {
 } from "@mariozechner/pi-ai";
 import { createAssistantMessageEventStream } from "@mariozechner/pi-ai";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import { validateJsonSchemaValue } from "../plugins/schema-validator.js";
 import { isNonSecretApiKeyMarker } from "./model-auth-markers.js";
 import { OLLAMA_DEFAULT_BASE_URL } from "./ollama-defaults.js";
 import {
@@ -69,6 +70,11 @@ interface OllamaToolCall {
     arguments: Record<string, unknown>;
   };
 }
+
+type AllowedRecoveredToolDefinition = {
+  name: string;
+  parameters?: Record<string, unknown>;
+};
 
 const MAX_SAFE_INTEGER_ABS_STR = String(Number.MAX_SAFE_INTEGER);
 const TOOL_CALL_OPEN_TAG = "<tool_call>";
@@ -539,9 +545,65 @@ function stripRecoveredToolCallRanges(
   return visibleText.replace(/\n{3,}/g, "\n\n").trim();
 }
 
+function filterRecoveredToolCallMatches(
+  recoveredMatches: RecoveredToolCallMatch[],
+  allowedTools: AllowedRecoveredToolDefinition[] | undefined,
+): RecoveredToolCallMatch[] {
+  if (!allowedTools || allowedTools.length === 0) {
+    return [];
+  }
+
+  const allowedByName = new Map<string, AllowedRecoveredToolDefinition>();
+  for (const tool of allowedTools) {
+    if (typeof tool.name === "string" && tool.name) {
+      allowedByName.set(tool.name, tool);
+    }
+  }
+
+  const accepted: RecoveredToolCallMatch[] = [];
+  for (const match of recoveredMatches) {
+    const toolDef = allowedByName.get(match.toolCall.function.name);
+    if (!toolDef) {
+      log.warn(`Rejected recovered tool call for disabled tool "${match.toolCall.function.name}"`);
+      continue;
+    }
+
+    const schema = toolDef.parameters;
+    if (!schema || typeof schema !== "object" || Array.isArray(schema)) {
+      accepted.push(match);
+      continue;
+    }
+
+    try {
+      const validation = validateJsonSchemaValue({
+        schema,
+        cacheKey: `ollama-recovered-tool:${toolDef.name}`,
+        value: match.toolCall.function.arguments,
+      });
+      if (!validation.ok) {
+        log.warn(
+          `Rejected recovered tool call "${toolDef.name}" due to schema mismatch: ${validation.errors.map((error) => error.text).join("; ")}`,
+        );
+        continue;
+      }
+    } catch (error) {
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      log.warn(
+        `Rejected recovered tool call "${toolDef.name}" because its schema could not be validated: ${errorMessage}`,
+      );
+      continue;
+    }
+
+    accepted.push(match);
+  }
+
+  return accepted;
+}
+
 export function buildAssistantMessage(
   response: OllamaChatResponse,
   modelInfo: { api: string; provider: string; id: string },
+  options?: { allowedRecoveredTools?: AllowedRecoveredToolDefinition[] },
 ): AssistantMessage {
   const content: (TextContent | ToolCall)[] = [];
 
@@ -557,13 +619,17 @@ export function buildAssistantMessage(
   // matched to reduce false-positive risk (see security review).
   if ((!toolCalls || toolCalls.length === 0) && text) {
     const recoveredMatches = recoverToolCallMatchesFromText(text);
-    if (recoveredMatches.length > 0) {
-      toolCalls = recoveredMatches.map((match) => match.toolCall);
+    const acceptedRecoveredMatches = filterRecoveredToolCallMatches(
+      recoveredMatches,
+      options?.allowedRecoveredTools,
+    );
+    if (acceptedRecoveredMatches.length > 0) {
+      toolCalls = acceptedRecoveredMatches.map((match) => match.toolCall);
       didRecover = true;
       log.info(
-        `Recovered ${recoveredMatches.length} tool call(s) from text output for model ${modelInfo.id}`,
+        `Recovered ${acceptedRecoveredMatches.length} tool call(s) from text output for model ${modelInfo.id}`,
       );
-      const visibleText = stripRecoveredToolCallRanges(text, recoveredMatches);
+      const visibleText = stripRecoveredToolCallRanges(text, acceptedRecoveredMatches);
       if (visibleText) {
         content.push({ type: "text", text: visibleText });
       }
@@ -761,11 +827,17 @@ export function createOllamaStreamFn(
           finalResponse.message.tool_calls = accumulatedToolCalls;
         }
 
-        const assistantMessage = buildAssistantMessage(finalResponse, {
-          api: model.api,
-          provider: model.provider,
-          id: model.id,
-        });
+        const assistantMessage = buildAssistantMessage(
+          finalResponse,
+          {
+            api: model.api,
+            provider: model.provider,
+            id: model.id,
+          },
+          {
+            allowedRecoveredTools: ollamaTools.map((tool) => tool.function),
+          },
+        );
 
         const reason: Extract<StopReason, "stop" | "length" | "toolUse"> =
           assistantMessage.stopReason === "toolUse" ? "toolUse" : "stop";

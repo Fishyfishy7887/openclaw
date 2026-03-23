@@ -9,6 +9,31 @@ import {
   resolveOllamaBaseUrlForRun,
 } from "./ollama-stream.js";
 
+const writeFileTool = {
+  name: "write_file",
+  parameters: {
+    type: "object",
+    properties: {
+      path: { type: "string" },
+      content: { type: "string" },
+    },
+    required: ["path", "content"],
+    additionalProperties: false,
+  },
+} as const;
+
+const bashTool = {
+  name: "bash",
+  parameters: {
+    type: "object",
+    properties: {
+      command: { type: "string" },
+    },
+    required: ["command"],
+    additionalProperties: false,
+  },
+} as const;
+
 describe("convertToOllamaMessages", () => {
   it("converts user text messages", () => {
     const messages = [{ role: "user", content: "hello" }];
@@ -197,11 +222,17 @@ describe("buildAssistantMessage", () => {
       prompt_eval_count: 50,
       eval_count: 30,
     };
-    const result = buildAssistantMessage(response, {
-      api: "ollama",
-      provider: "ollama",
-      id: "qwen3.5:9b",
-    });
+    const result = buildAssistantMessage(
+      response,
+      {
+        api: "ollama",
+        provider: "ollama",
+        id: "qwen3.5:9b",
+      },
+      {
+        allowedRecoveredTools: [writeFileTool],
+      },
+    );
     expect(result.stopReason).toBe("toolUse");
     const textParts = result.content.filter((c) => c.type === "text");
     expect(textParts.length).toBe(1);
@@ -241,13 +272,59 @@ describe("buildAssistantMessage", () => {
       },
       done: true,
     };
-    const result = buildAssistantMessage(response, {
-      api: "ollama",
-      provider: "ollama",
-      id: "qwen3.5:9b",
-    });
+    const result = buildAssistantMessage(
+      response,
+      {
+        api: "ollama",
+        provider: "ollama",
+        id: "qwen3.5:9b",
+      },
+      {
+        allowedRecoveredTools: [bashTool],
+      },
+    );
     expect(result.stopReason).toBe("stop");
     expect(result.content.filter((c) => c.type === "toolCall").length).toBe(0);
+  });
+
+  it("does not recover tool calls for disabled tools", () => {
+    const response = {
+      model: "qwen3.5:9b",
+      created_at: "2026-01-01T00:00:00Z",
+      message: {
+        role: "assistant" as const,
+        content:
+          'I\'ll save that for you.\n<tool_call>{"name":"write_file","arguments":{"path":"/tmp/note.md","content":"hello"}}</tool_call>',
+      },
+      done: true,
+    };
+
+    const result = buildAssistantMessage(response, modelInfo, {
+      allowedRecoveredTools: [bashTool],
+    });
+
+    expect(result.stopReason).toBe("stop");
+    expect(result.content).toEqual([{ type: "text", text: response.message.content }]);
+  });
+
+  it("does not recover tool calls whose arguments fail schema validation", () => {
+    const response = {
+      model: "qwen3.5:9b",
+      created_at: "2026-01-01T00:00:00Z",
+      message: {
+        role: "assistant" as const,
+        content:
+          'I\'ll save that for you.\n<tool_call>{"name":"write_file","arguments":{"path":123}}</tool_call>',
+      },
+      done: true,
+    };
+
+    const result = buildAssistantMessage(response, modelInfo, {
+      allowedRecoveredTools: [writeFileTool],
+    });
+
+    expect(result.stopReason).toBe("stop");
+    expect(result.content).toEqual([{ type: "text", text: response.message.content }]);
   });
 
   it("preserves fenced examples while stripping only recovered tool-call ranges", () => {
@@ -269,11 +346,17 @@ describe("buildAssistantMessage", () => {
       done: true,
     };
 
-    const result = buildAssistantMessage(response, {
-      api: "ollama",
-      provider: "ollama",
-      id: "qwen3.5:9b",
-    });
+    const result = buildAssistantMessage(
+      response,
+      {
+        api: "ollama",
+        provider: "ollama",
+        id: "qwen3.5:9b",
+      },
+      {
+        allowedRecoveredTools: [writeFileTool],
+      },
+    );
 
     expect(result.stopReason).toBe("toolUse");
     expect(result.content).toContainEqual({

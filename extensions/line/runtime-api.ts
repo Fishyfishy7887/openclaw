@@ -29,21 +29,71 @@ export * from "./src/bot-access.js";
 export * from "./src/channel-access-token.js";
 export * from "./src/config-schema.js";
 export * from "./src/download.js";
-export * from "./src/flex-templates.js";
+export {
+  createActionCard,
+  createAgendaCard,
+  createAppleTvRemoteCard,
+  createCarousel,
+  createDeviceControlCard,
+  createEventCard,
+  createImageCard,
+  createInfoCard,
+  createListCard,
+  createMediaPlayerCard,
+  createNotificationBubble,
+  createReceiptCard,
+  toFlexMessage,
+} from "./src/flex-templates.js";
+export type {
+  CardAction,
+  FlexBox,
+  FlexBubble,
+  FlexButton,
+  FlexCarousel,
+  FlexComponent,
+  FlexContainer,
+  FlexImage,
+  FlexText,
+  ListItem,
+} from "./src/flex-templates.js";
 export * from "./src/group-keys.js";
 export * from "./src/markdown-to-line.js";
 export * from "./src/probe.js";
-export * from "./src/send.js";
-export * from "./src/signature.js";
-export { datetimePickerAction, messageAction, postbackAction, uriAction } from "./src/rich-menu.js";
 export {
+  cancelDefaultRichMenu,
   createDefaultMenuConfig,
   createGridLayout,
-  type RichMenuArea,
-  type RichMenuRequest,
-  type RichMenuResponse,
+  createRichMenu,
+  createRichMenuAlias,
+  datetimePickerAction,
+  deleteRichMenu,
+  deleteRichMenuAlias,
+  getDefaultRichMenuId,
+  getRichMenu,
+  getRichMenuIdOfUser,
+  getRichMenuList,
+  linkRichMenuToUser,
+  linkRichMenuToUsers,
+  messageAction,
+  postbackAction,
+  setDefaultRichMenu,
+  unlinkRichMenuFromUser,
+  unlinkRichMenuFromUsers,
+  uriAction,
+  uploadRichMenuImage,
 } from "./src/rich-menu.js";
+export type {
+  CreateRichMenuParams,
+  RichMenuArea,
+  RichMenuAreaRequest,
+  RichMenuRequest,
+  RichMenuResponse,
+  RichMenuSize,
+} from "./src/rich-menu.js";
+export * from "./src/send.js";
+export * from "./src/signature.js";
 export {
+  buildTemplateMessageFromPayload,
   createButtonMenu,
   createButtonTemplate,
   createCarouselColumn,
@@ -54,14 +104,16 @@ export {
   createProductCarousel,
   createTemplateCarousel,
   createYesNoConfirm,
-  buildTemplateMessageFromPayload,
-  type ButtonsTemplate,
-  type CarouselColumn,
-  type CarouselTemplate,
-  type ConfirmTemplate,
-  type ImageCarouselColumn,
-  type ImageCarouselTemplate,
-  type TemplateMessage,
+} from "./src/template-messages.js";
+export type {
+  Action,
+  ButtonsTemplate,
+  CarouselColumn,
+  CarouselTemplate,
+  ConfirmTemplate,
+  ImageCarouselColumn,
+  ImageCarouselTemplate,
+  TemplateMessage,
 } from "./src/template-messages.js";
 export type {
   LineChannelData,

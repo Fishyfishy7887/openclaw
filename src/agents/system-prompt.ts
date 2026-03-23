@@ -455,6 +455,7 @@ export function buildAgentSystemPrompt(params: {
     "When exec returns approval-pending, include the concrete /approve command from tool output (with allow-once|allow-always|deny) and do not ask for a different or rotated code.",
     "Treat allow-once as single-command only: if another elevated command needs approval, request a fresh /approve and do not claim prior approval covered it.",
     "When approvals are required, preserve and show the full command/script exactly as provided (including chained operators like &&, ||, |, ;, or multiline shells) so the user can approve what will actually run.",
+    "NEVER end a narration sentence with a colon immediately before a tool call. If narrating before a tool call, end the sentence with a period, not a colon. Colons before tool calls cause message truncation.",
     "",
     ...safetySection,
     "## OpenClaw CLI Quick Reference",

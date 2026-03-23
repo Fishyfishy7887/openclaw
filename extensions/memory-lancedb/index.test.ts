@@ -18,6 +18,34 @@ const HAS_OPENAI_KEY = Boolean(process.env.OPENAI_API_KEY);
 const liveEnabled = HAS_OPENAI_KEY && process.env.OPENCLAW_LIVE_TEST === "1";
 const describeLive = liveEnabled ? describe : describe.skip;
 
+// ---------------------------------------------------------------------------
+// File-level vi.mock for openai and @lancedb/lancedb.
+// Using static vi.mock (hoisted) ensures reliable mock interception across
+// all tests without the race conditions that affect vi.doMock + vi.resetModules.
+// Tests configure mock behavior via the mockState object before each call.
+// ---------------------------------------------------------------------------
+
+// oxlint-disable-next-line typescript/no-explicit-any
+const mockState: Record<string, any> = {
+  embeddingsCreate: null,
+  lancedbConnect: null,
+};
+
+vi.mock("openai", () => ({
+  // MockOpenAI is a class (not arrow fn) so `new OpenAI(...)` works.
+  // embeddings.create delegates to mockState so each test can configure its own fn.
+  // oxlint-disable-next-line typescript/no-explicit-any
+  default: class MockOpenAI {
+    // oxlint-disable-next-line typescript/no-explicit-any
+    embeddings = { create: (...args: any[]) => mockState.embeddingsCreate?.(...args) };
+  },
+}));
+
+vi.mock("@lancedb/lancedb", () => ({
+  // oxlint-disable-next-line typescript/no-explicit-any
+  connect: vi.fn((...args: any[]) => mockState.lancedbConnect?.(...args)),
+}));
+
 type MemoryPluginTestConfig = {
   embedding?: {
     apiKey?: string;
@@ -53,6 +81,18 @@ function installTmpDirHarness(params: { prefix: string }) {
 
 describe("memory plugin e2e", () => {
   const { getDbPath, getTmpDir } = installTmpDirHarness({ prefix: "openclaw-memory-test-" });
+
+  // Reset mock state and clear module cache before each test.
+  // Static vi.mock ensures mocks are always in place; mockState allows per-test configuration.
+  beforeEach(() => {
+    mockState.embeddingsCreate = null;
+    mockState.lancedbConnect = null;
+    vi.resetModules();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
 
   async function parseConfig(overrides: Record<string, unknown> = {}) {
     const { default: memoryPlugin } = await import("./index.js");
@@ -149,25 +189,18 @@ describe("memory plugin e2e", () => {
     const limit = vi.fn(() => ({ toArray }));
     const vectorSearch = vi.fn(() => ({ limit }));
 
-    vi.resetModules();
-    vi.doMock("openai", () => ({
-      default: class MockOpenAI {
-        embeddings = { create: embeddingsCreate };
-      },
-    }));
-    vi.doMock("@lancedb/lancedb", () => ({
-      connect: vi.fn(async () => ({
-        tableNames: vi.fn(async () => ["memories"]),
-        openTable: vi.fn(async () => ({
-          vectorSearch,
-          countRows: vi.fn(async () => 0),
-          add: vi.fn(async () => undefined),
-          delete: vi.fn(async () => undefined),
-        })),
+    mockState.embeddingsCreate = embeddingsCreate;
+    mockState.lancedbConnect = vi.fn(async () => ({
+      tableNames: vi.fn(async () => ["memories"]),
+      openTable: vi.fn(async () => ({
+        vectorSearch,
+        countRows: vi.fn(async () => 0),
+        add: vi.fn(async () => undefined),
+        delete: vi.fn(async () => undefined),
       })),
     }));
 
-    try {
+    {
       const { default: memoryPlugin } = await import("./index.js");
       // oxlint-disable-next-line typescript/no-explicit-any
       const registeredTools: any[] = [];
@@ -219,10 +252,6 @@ describe("memory plugin e2e", () => {
         input: "hello dimensions",
         dimensions: 1024,
       });
-    } finally {
-      vi.doUnmock("openai");
-      vi.doUnmock("@lancedb/lancedb");
-      vi.resetModules();
     }
   });
 
@@ -372,26 +401,19 @@ describe("memory plugin e2e", () => {
     const vectorSearch = vi.fn(() => ({ limit }));
     const queryWhere = vi.fn();
 
-    vi.resetModules();
-    vi.doMock("openai", () => ({
-      default: class MockOpenAI {
-        embeddings = { create: embeddingsCreate };
-      },
-    }));
-    vi.doMock("@lancedb/lancedb", () => ({
-      connect: vi.fn(async () => ({
-        tableNames: vi.fn(async () => ["memories"]),
-        openTable: vi.fn(async () => ({
-          vectorSearch,
-          query: vi.fn(() => ({ where: queryWhere })),
-          countRows: vi.fn(async () => 3),
-          add: tableAdd,
-          delete: tableDelete,
-        })),
+    mockState.embeddingsCreate = embeddingsCreate;
+    mockState.lancedbConnect = vi.fn(async () => ({
+      tableNames: vi.fn(async () => ["memories"]),
+      openTable: vi.fn(async () => ({
+        vectorSearch,
+        query: vi.fn(() => ({ where: queryWhere })),
+        countRows: vi.fn(async () => 3),
+        add: tableAdd,
+        delete: tableDelete,
       })),
     }));
 
-    try {
+    {
       const { default: memoryPlugin } = await import("./index.js");
       // oxlint-disable-next-line typescript/no-explicit-any
       const registeredTools: any[] = [];
@@ -423,10 +445,6 @@ describe("memory plugin e2e", () => {
       // Verify nothing was written to the DB
       expect(tableAdd).not.toHaveBeenCalled();
       expect(tableDelete).not.toHaveBeenCalled();
-    } finally {
-      vi.doUnmock("openai");
-      vi.doUnmock("@lancedb/lancedb");
-      vi.resetModules();
     }
   });
 
@@ -452,28 +470,21 @@ describe("memory plugin e2e", () => {
     const searchLimit = vi.fn(() => ({ toArray: searchToArray }));
     const vectorSearch = vi.fn(() => ({ limit: searchLimit }));
 
-    vi.resetModules();
-    vi.doMock("openai", () => ({
-      default: class MockOpenAI {
-        embeddings = { create: embeddingsCreate };
-      },
-    }));
-    vi.doMock("@lancedb/lancedb", () => ({
-      connect: vi.fn(async () => ({
-        tableNames: vi.fn(async () => ["memories"]),
-        openTable: vi.fn(async () => ({
-          vectorSearch,
-          query: vi.fn(() => ({ where: queryWhere })),
-          countRows: vi.fn(async () => 1),
-          add: tableAdd,
-          delete: tableDelete,
-        })),
+    mockState.embeddingsCreate = embeddingsCreate;
+    mockState.lancedbConnect = vi.fn(async () => ({
+      tableNames: vi.fn(async () => ["memories"]),
+      openTable: vi.fn(async () => ({
+        vectorSearch,
+        query: vi.fn(() => ({ where: queryWhere })),
+        countRows: vi.fn(async () => 1),
+        add: tableAdd,
+        delete: tableDelete,
       })),
     }));
 
     let auditLogPath: string | null = null;
 
-    try {
+    {
       const { default: memoryPlugin } = await import("./index.js");
       // oxlint-disable-next-line typescript/no-explicit-any
       const registeredTools: any[] = [];
@@ -549,10 +560,6 @@ describe("memory plugin e2e", () => {
       expect(auditLine.old_text).toBeUndefined();
       expect(auditLine.new_text).toBeUndefined();
       expect(auditLine.ts).toBeGreaterThan(0);
-    } finally {
-      vi.doUnmock("openai");
-      vi.doUnmock("@lancedb/lancedb");
-      vi.resetModules();
     }
   });
 
@@ -570,26 +577,19 @@ describe("memory plugin e2e", () => {
       limit: vi.fn(() => ({ toArray: vi.fn(async () => []) })),
     }));
 
-    vi.resetModules();
-    vi.doMock("openai", () => ({
-      default: class MockOpenAI {
-        embeddings = { create: embeddingsCreate };
-      },
-    }));
-    vi.doMock("@lancedb/lancedb", () => ({
-      connect: vi.fn(async () => ({
-        tableNames: vi.fn(async () => ["memories"]),
-        openTable: vi.fn(async () => ({
-          vectorSearch,
-          query: vi.fn(() => ({ where: queryWhere })),
-          countRows: vi.fn(async () => 0),
-          add: tableAdd,
-          delete: tableDelete,
-        })),
+    mockState.embeddingsCreate = embeddingsCreate;
+    mockState.lancedbConnect = vi.fn(async () => ({
+      tableNames: vi.fn(async () => ["memories"]),
+      openTable: vi.fn(async () => ({
+        vectorSearch,
+        query: vi.fn(() => ({ where: queryWhere })),
+        countRows: vi.fn(async () => 0),
+        add: tableAdd,
+        delete: tableDelete,
       })),
     }));
 
-    try {
+    {
       const { default: memoryPlugin } = await import("./index.js");
       // oxlint-disable-next-line typescript/no-explicit-any
       const registeredTools: any[] = [];
@@ -624,10 +624,6 @@ describe("memory plugin e2e", () => {
       // Verify the embedding API was not called — a stale/invalid memoryId
       // should short-circuit before incurring an embedding round-trip (Fix 3).
       expect(embeddingsCreate).not.toHaveBeenCalled();
-    } finally {
-      vi.doUnmock("openai");
-      vi.doUnmock("@lancedb/lancedb");
-      vi.resetModules();
     }
   });
 
@@ -662,26 +658,19 @@ describe("memory plugin e2e", () => {
       // second call (rollback) succeeds
     });
 
-    vi.resetModules();
-    vi.doMock("openai", () => ({
-      default: class MockOpenAI {
-        embeddings = { create: embeddingsCreate };
-      },
-    }));
-    vi.doMock("@lancedb/lancedb", () => ({
-      connect: vi.fn(async () => ({
-        tableNames: vi.fn(async () => ["memories"]),
-        openTable: vi.fn(async () => ({
-          vectorSearch,
-          query: vi.fn(() => ({ where: queryWhere })),
-          countRows: vi.fn(async () => 1),
-          add: tableAdd,
-          delete: tableDelete,
-        })),
+    mockState.embeddingsCreate = embeddingsCreate;
+    mockState.lancedbConnect = vi.fn(async () => ({
+      tableNames: vi.fn(async () => ["memories"]),
+      openTable: vi.fn(async () => ({
+        vectorSearch,
+        query: vi.fn(() => ({ where: queryWhere })),
+        countRows: vi.fn(async () => 1),
+        add: tableAdd,
+        delete: tableDelete,
       })),
     }));
 
-    try {
+    {
       const { default: memoryPlugin } = await import("./index.js");
       // oxlint-disable-next-line typescript/no-explicit-any
       const registeredTools: any[] = [];
@@ -727,10 +716,6 @@ describe("memory plugin e2e", () => {
 
       // The return value must expose the restored ID for the caller (Fix 1).
       expect(result.details.restored_id).toBe(existingEntry.id);
-    } finally {
-      vi.doUnmock("openai");
-      vi.doUnmock("@lancedb/lancedb");
-      vi.resetModules();
     }
   });
 
@@ -760,26 +745,19 @@ describe("memory plugin e2e", () => {
       throw new Error("Simulated storage failure");
     });
 
-    vi.resetModules();
-    vi.doMock("openai", () => ({
-      default: class MockOpenAI {
-        embeddings = { create: embeddingsCreate };
-      },
-    }));
-    vi.doMock("@lancedb/lancedb", () => ({
-      connect: vi.fn(async () => ({
-        tableNames: vi.fn(async () => ["memories"]),
-        openTable: vi.fn(async () => ({
-          vectorSearch,
-          query: vi.fn(() => ({ where: queryWhere })),
-          countRows: vi.fn(async () => 1),
-          add: tableAdd,
-          delete: tableDelete,
-        })),
+    mockState.embeddingsCreate = embeddingsCreate;
+    mockState.lancedbConnect = vi.fn(async () => ({
+      tableNames: vi.fn(async () => ["memories"]),
+      openTable: vi.fn(async () => ({
+        vectorSearch,
+        query: vi.fn(() => ({ where: queryWhere })),
+        countRows: vi.fn(async () => 1),
+        add: tableAdd,
+        delete: tableDelete,
       })),
     }));
 
-    try {
+    {
       const { default: memoryPlugin } = await import("./index.js");
       // oxlint-disable-next-line typescript/no-explicit-any
       const registeredTools: any[] = [];
@@ -810,10 +788,6 @@ describe("memory plugin e2e", () => {
       // When rollback also failed, restored_id must be null — not the original ID.
       // Callers must not be misled into thinking the row was restored.
       expect(result.details.restored_id).toBeNull();
-    } finally {
-      vi.doUnmock("openai");
-      vi.doUnmock("@lancedb/lancedb");
-      vi.resetModules();
     }
   });
 
@@ -839,26 +813,19 @@ describe("memory plugin e2e", () => {
       limit: vi.fn(() => ({ toArray: vi.fn(async () => []) })),
     }));
 
-    vi.resetModules();
-    vi.doMock("openai", () => ({
-      default: class MockOpenAI {
-        embeddings = { create: embeddingsCreate };
-      },
-    }));
-    vi.doMock("@lancedb/lancedb", () => ({
-      connect: vi.fn(async () => ({
-        tableNames: vi.fn(async () => ["memories"]),
-        openTable: vi.fn(async () => ({
-          vectorSearch,
-          query: vi.fn(() => ({ where: queryWhere })),
-          countRows: vi.fn(async () => 1),
-          add: tableAdd,
-          delete: tableDelete,
-        })),
+    mockState.embeddingsCreate = embeddingsCreate;
+    mockState.lancedbConnect = vi.fn(async () => ({
+      tableNames: vi.fn(async () => ["memories"]),
+      openTable: vi.fn(async () => ({
+        vectorSearch,
+        query: vi.fn(() => ({ where: queryWhere })),
+        countRows: vi.fn(async () => 1),
+        add: tableAdd,
+        delete: tableDelete,
       })),
     }));
 
-    try {
+    {
       const { default: memoryPlugin } = await import("./index.js");
       // oxlint-disable-next-line typescript/no-explicit-any
       const registeredTools: any[] = [];
@@ -891,10 +858,6 @@ describe("memory plugin e2e", () => {
       expect(addCall.text).toBe("Updated text only — no category or importance supplied");
       expect(addCall.category).toBe("decision"); // inherited from existingEntry
       expect(addCall.importance).toBe(0.9); // inherited from existingEntry
-    } finally {
-      vi.doUnmock("openai");
-      vi.doUnmock("@lancedb/lancedb");
-      vi.resetModules();
     }
   });
 
@@ -936,26 +899,19 @@ describe("memory plugin e2e", () => {
       callLog.push("add");
     });
 
-    vi.resetModules();
-    vi.doMock("openai", () => ({
-      default: class MockOpenAI {
-        embeddings = { create: embeddingsCreate };
-      },
-    }));
-    vi.doMock("@lancedb/lancedb", () => ({
-      connect: vi.fn(async () => ({
-        tableNames: vi.fn(async () => ["memories"]),
-        openTable: vi.fn(async () => ({
-          vectorSearch,
-          query: vi.fn(() => ({ where: queryWhere })),
-          countRows: vi.fn(async () => 1),
-          add: tableAdd,
-          delete: tableDelete,
-        })),
+    mockState.embeddingsCreate = embeddingsCreate;
+    mockState.lancedbConnect = vi.fn(async () => ({
+      tableNames: vi.fn(async () => ["memories"]),
+      openTable: vi.fn(async () => ({
+        vectorSearch,
+        query: vi.fn(() => ({ where: queryWhere })),
+        countRows: vi.fn(async () => 1),
+        add: tableAdd,
+        delete: tableDelete,
       })),
     }));
 
-    try {
+    {
       const { default: memoryPlugin } = await import("./index.js");
       // oxlint-disable-next-line typescript/no-explicit-any
       const registeredTools: any[] = [];
@@ -992,10 +948,6 @@ describe("memory plugin e2e", () => {
       // Interleaved (racy) pattern would be: delete, delete, add, add.
       // The mutex guarantees the former.
       expect(callLog).toEqual(["delete", "add", "delete", "add"]);
-    } finally {
-      vi.doUnmock("openai");
-      vi.doUnmock("@lancedb/lancedb");
-      vi.resetModules();
     }
   });
 });

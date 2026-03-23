@@ -764,6 +764,19 @@ function restoreSubagentRunsOnce() {
   }
   restoreAttempted = true;
   try {
+    // Clean up stale session lock files from previous gateway instances.
+    // This must run unconditionally (before early returns) because stale locks
+    // accumulate after SIGUSR1 restarts regardless of subagent state.
+    // Dynamic import for minimal startup overhead. (#52289)
+    void import("./session-lock-startup-cleanup.js").then(
+      ({ scheduleStartupLockCleanup }) => {
+        scheduleStartupLockCleanup();
+      },
+      () => {
+        // Ignore import failures — lock cleanup is best-effort.
+      },
+    );
+
     const restoredCount = restoreSubagentRunsFromDisk({
       runs: subagentRuns,
       mergeOnly: true,

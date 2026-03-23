@@ -1,3 +1,5 @@
+import { mkdirSync, writeFileSync } from "node:fs";
+import path from "node:path";
 import { completeSimple, type AssistantMessage } from "@mariozechner/pi-ai";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildElevenLabsSpeechProvider } from "../../extensions/elevenlabs/speech-provider.ts";
@@ -10,6 +12,7 @@ import type { OpenClawConfig } from "../config/config.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { setActivePluginRegistry } from "../plugins/runtime.js";
 import { withEnv } from "../test-utils/env.js";
+import * as ttsCore from "./tts-core.js";
 import * as tts from "./tts.js";
 
 vi.mock("@mariozechner/pi-ai", async (importOriginal) => {
@@ -77,8 +80,6 @@ const {
   isValidVoiceId,
   isValidOpenAIVoice,
   isValidOpenAIModel,
-  OPENAI_TTS_MODELS,
-  OPENAI_TTS_VOICES,
   parseTtsDirectives,
   resolveOpenAITtsInstructions,
   resolveModelOverridePolicy,
@@ -86,6 +87,10 @@ const {
   resolveOutputFormat,
   resolveEdgeOutputFormat,
 } = _test;
+
+// Pull the supported voice/model lists from tts-core directly.
+// Some runners can mis-handle re-export/test harness bindings.
+const { OPENAI_TTS_MODELS, OPENAI_TTS_VOICES } = ttsCore;
 
 const mockAssistantMessage = (content: AssistantMessage["content"]): AssistantMessage => ({
   role: "assistant",
@@ -718,6 +723,98 @@ describe("tts", () => {
         { model: "gpt-4o-mini-tts", expectedInstructions: "Speak warmly" },
       ] as const) {
         await expectTelephonyInstructions(testCase.model, testCase.expectedInstructions);
+      }
+    });
+  });
+
+  describe("textToSpeech – edge Chinese voice selection", () => {
+    const baseCfg: OpenClawConfig = {
+      agents: { defaults: { model: { primary: "openai/gpt-4o-mini" } } },
+      messages: { tts: { provider: "edge" } },
+    };
+
+    it("switches to a Chinese Edge voice for Han text when config still uses English defaults", async () => {
+      const edgeSpy = vi
+        .spyOn(ttsCore, "edgeTTS")
+        .mockImplementation(async ({ outputPath, config }) => {
+          mkdirSync(path.dirname(outputPath), { recursive: true });
+          writeFileSync(outputPath, Buffer.from(config.voice));
+        });
+
+      try {
+        const result = await tts.textToSpeech({
+          text: "你好，这是一个中文语音测试。",
+          cfg: baseCfg,
+          channel: "telegram",
+          prefsPath: `/tmp/tts-edge-chinese-${Date.now()}.json`,
+        });
+
+        expect(result.success).toBe(true);
+        expect(result.provider).toBe("microsoft");
+        expect(edgeSpy).toHaveBeenCalledTimes(1);
+        expect(edgeSpy.mock.calls[0]?.[0].config.voice).toBe("zh-CN-XiaoxiaoNeural");
+        expect(edgeSpy.mock.calls[0]?.[0].config.lang).toBe("zh-CN");
+      } finally {
+        edgeSpy.mockRestore();
+      }
+    });
+
+    it("keeps the configured English Edge voice for non-Chinese text", async () => {
+      const edgeSpy = vi
+        .spyOn(ttsCore, "edgeTTS")
+        .mockImplementation(async ({ outputPath, config }) => {
+          mkdirSync(path.dirname(outputPath), { recursive: true });
+          writeFileSync(outputPath, Buffer.from(config.voice));
+        });
+
+      try {
+        const result = await tts.textToSpeech({
+          text: "Hello from an English voice check.",
+          cfg: baseCfg,
+          channel: "telegram",
+          prefsPath: `/tmp/tts-edge-english-${Date.now()}.json`,
+        });
+
+        expect(result.success).toBe(true);
+        expect(edgeSpy).toHaveBeenCalledTimes(1);
+        expect(edgeSpy.mock.calls[0]?.[0].config.voice).toBe("en-US-MichelleNeural");
+        expect(edgeSpy.mock.calls[0]?.[0].config.lang).toBe("en-US");
+      } finally {
+        edgeSpy.mockRestore();
+      }
+    });
+
+    it("keeps the configured Chinese Edge voice when one is already set", async () => {
+      const chineseCfg: OpenClawConfig = {
+        ...baseCfg,
+        messages: {
+          tts: {
+            provider: "edge",
+            edge: { voice: "zh-TW-HsiaoChenNeural", lang: "zh-TW" },
+          },
+        },
+      };
+      const edgeSpy = vi
+        .spyOn(ttsCore, "edgeTTS")
+        .mockImplementation(async ({ outputPath, config }) => {
+          mkdirSync(path.dirname(outputPath), { recursive: true });
+          writeFileSync(outputPath, Buffer.from(config.voice));
+        });
+
+      try {
+        const result = await tts.textToSpeech({
+          text: "你好，這是一個繁體中文測試。",
+          cfg: chineseCfg,
+          channel: "telegram",
+          prefsPath: `/tmp/tts-edge-chinese-existing-${Date.now()}.json`,
+        });
+
+        expect(result.success).toBe(true);
+        expect(edgeSpy).toHaveBeenCalledTimes(1);
+        expect(edgeSpy.mock.calls[0]?.[0].config.voice).toBe("zh-TW-HsiaoChenNeural");
+        expect(edgeSpy.mock.calls[0]?.[0].config.lang).toBe("zh-TW");
+      } finally {
+        edgeSpy.mockRestore();
       }
     });
   });

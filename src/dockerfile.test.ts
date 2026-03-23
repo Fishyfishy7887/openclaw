@@ -45,6 +45,10 @@ describe("Dockerfile", () => {
     expect(dockerfile).toContain(
       "COPY --from=runtime-assets --chown=node:node /app/node_modules ./node_modules",
     );
+    expect(dockerfile).toContain("COPY --from=runtime-assets --chown=node:node /app/src ./src");
+    expect(dockerfile).toContain(
+      "COPY --from=runtime-assets --chown=node:node /app/apps/shared/OpenClawKit/Sources/OpenClawKit/Resources/tool-display.json ./apps/shared/OpenClawKit/Sources/OpenClawKit/Resources/tool-display.json",
+    );
   });
 
   it("pins bundled plugin discovery to copied source extensions in runtime images", async () => {

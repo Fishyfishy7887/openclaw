@@ -209,6 +209,10 @@
       "types": "./dist/plugin-sdk/testing.d.ts",
       "default": "./dist/plugin-sdk/testing.js"
     },
+    "./plugin-sdk/temp-path": {
+      "types": "./dist/plugin-sdk/temp-path.d.ts",
+      "default": "./dist/plugin-sdk/temp-path.js"
+    },
     "./plugin-sdk/account-helpers": {
       "types": "./dist/plugin-sdk/account-helpers.d.ts",
       "default": "./dist/plugin-sdk/account-helpers.js"
@@ -372,6 +376,10 @@
     "./plugin-sdk/line": {
       "types": "./dist/plugin-sdk/line.d.ts",
       "default": "./dist/plugin-sdk/line.js"
+    },
+    "./plugin-sdk/line-runtime": {
+      "types": "./dist/plugin-sdk/line-runtime.d.ts",
+      "default": "./dist/plugin-sdk/line-runtime.js"
     },
     "./plugin-sdk/line-core": {
       "types": "./dist/plugin-sdk/line-core.d.ts",

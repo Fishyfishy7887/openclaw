@@ -1,3 +1,5 @@
+import { deepgramMediaUnderstandingProvider } from "../../extensions/deepgram/media-understanding-provider.js";
+import { groqMediaUnderstandingProvider } from "../../extensions/groq/media-understanding-provider.js";
 import { normalizeProviderId } from "../agents/model-selection.js";
 import type { OpenClawConfig } from "../config/config.js";
 import {

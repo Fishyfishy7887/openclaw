@@ -512,7 +512,7 @@ describe("delivery-queue", () => {
       expect(remaining).toHaveLength(3);
 
       // Should have logged a warning about deferred entries.
-      expect(log.warn).toHaveBeenCalledWith(expect.stringContaining("deferred to next restart"));
+      expect(log.warn).toHaveBeenCalledWith(expect.stringContaining("deferred to next sweep"));
     });
 
     it("defers entries until backoff becomes eligible", async () => {
@@ -534,6 +534,7 @@ describe("delivery-queue", () => {
         failed: 0,
         skippedMaxRetries: 0,
         deferredBackoff: 1,
+        skippedDisconnected: 0,
       });
 
       const remaining = await loadPendingDeliveries(tmpDir);
@@ -564,6 +565,7 @@ describe("delivery-queue", () => {
         failed: 0,
         skippedMaxRetries: 0,
         deferredBackoff: 1,
+        skippedDisconnected: 0,
       });
       expect(deliver).toHaveBeenCalledTimes(1);
       expect(deliver).toHaveBeenCalledWith(
@@ -593,6 +595,7 @@ describe("delivery-queue", () => {
         failed: 0,
         skippedMaxRetries: 0,
         deferredBackoff: 1,
+        skippedDisconnected: 0,
       });
       expect(firstDeliver).not.toHaveBeenCalled();
 
@@ -604,6 +607,7 @@ describe("delivery-queue", () => {
         failed: 0,
         skippedMaxRetries: 0,
         deferredBackoff: 0,
+        skippedDisconnected: 0,
       });
       expect(secondDeliver).toHaveBeenCalledTimes(1);
 
@@ -622,6 +626,7 @@ describe("delivery-queue", () => {
         failed: 0,
         skippedMaxRetries: 0,
         deferredBackoff: 0,
+        skippedDisconnected: 0,
       });
       expect(deliver).not.toHaveBeenCalled();
     });

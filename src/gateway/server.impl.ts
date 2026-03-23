@@ -828,18 +828,27 @@ export async function startGatewayServer(
     void cron.start().catch((err) => logCron.error(`failed to start: ${String(err)}`));
   }
 
-  // Recover pending outbound deliveries from previous crash/restart.
+  // Periodic delivery queue recovery: retry pending outbound messages when
+  // their target channel is connected. Replaces the previous startup-only
+  // recovery which raced with channel connection.
+  let deliveryRecoveryTimer: { stop: () => void } | null = null;
   if (!minimalTestGateway) {
     void (async () => {
-      const { recoverPendingDeliveries } = await import("../infra/outbound/delivery-queue.js");
+      const { startDeliveryRecoveryTimer } = await import("../infra/outbound/delivery-queue.js");
       const { deliverOutboundPayloads } = await import("../infra/outbound/deliver.js");
       const logRecovery = log.child("delivery-recovery");
-      await recoverPendingDeliveries({
+      deliveryRecoveryTimer = startDeliveryRecoveryTimer({
         deliver: deliverOutboundPayloads,
         log: logRecovery,
         cfg: cfgAtStart,
+        isChannelConnected: (channel, accountId) => {
+          const snapshot = channelManager.getRuntimeSnapshot();
+          const accounts = snapshot.channelAccounts[channel];
+          const account = accounts?.[accountId ?? "default"];
+          return account?.connected === true;
+        },
       });
-    })().catch((err) => log.error(`Delivery recovery failed: ${String(err)}`));
+    })().catch((err) => log.error(`Delivery recovery timer setup failed: ${String(err)}`));
   }
 
   const execApprovalManager = new ExecApprovalManager();
@@ -1147,6 +1156,7 @@ export async function startGatewayServer(
       authRateLimiter?.dispose();
       browserAuthRateLimiter.dispose();
       channelHealthMonitor?.stop();
+      deliveryRecoveryTimer?.stop();
       clearSecretsRuntimeSnapshot();
       await close(opts);
     },

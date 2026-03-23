@@ -51,6 +51,7 @@ export type RecoverySummary = {
   failed: number;
   skippedMaxRetries: number;
   deferredBackoff: number;
+  skippedDisconnected: number;
 };
 
 function resolveQueueDir(stateDir?: string): string {
@@ -313,20 +314,32 @@ export interface RecoveryLogger {
 }
 
 /**
- * On gateway startup, scan the delivery queue and retry any pending entries.
+ * Scan the delivery queue and retry any pending entries.
  * Uses exponential backoff and moves entries that exceed MAX_RETRIES to failed/.
+ *
+ * When `isChannelConnected` is provided, entries targeting a disconnected
+ * channel are skipped without incrementing their retry count — they will be
+ * picked up on the next sweep once the channel reconnects.
  */
 export async function recoverPendingDeliveries(opts: {
   deliver: DeliverFn;
   log: RecoveryLogger;
   cfg: OpenClawConfig;
   stateDir?: string;
-  /** Maximum wall-clock time for recovery in ms. Remaining entries are deferred to next restart. Default: 60 000. */
+  /** Maximum wall-clock time for recovery in ms. Remaining entries are deferred to next sweep. Default: 60 000. */
   maxRecoveryMs?: number;
+  /** When provided, entries for disconnected channels are skipped without burning retries. */
+  isChannelConnected?: (channel: string, accountId?: string) => boolean;
 }): Promise<RecoverySummary> {
   const pending = await loadPendingDeliveries(opts.stateDir);
   if (pending.length === 0) {
-    return { recovered: 0, failed: 0, skippedMaxRetries: 0, deferredBackoff: 0 };
+    return {
+      recovered: 0,
+      failed: 0,
+      skippedMaxRetries: 0,
+      deferredBackoff: 0,
+      skippedDisconnected: 0,
+    };
   }
 
   // Process oldest first.
@@ -340,14 +353,28 @@ export async function recoverPendingDeliveries(opts: {
   let failed = 0;
   let skippedMaxRetries = 0;
   let deferredBackoff = 0;
+  let skippedDisconnected = 0;
 
   for (const entry of pending) {
     const now = Date.now();
     if (now >= deadline) {
-      const deferred = pending.length - recovered - failed - skippedMaxRetries - deferredBackoff;
-      opts.log.warn(`Recovery time budget exceeded — ${deferred} entries deferred to next restart`);
+      const deferred =
+        pending.length -
+        recovered -
+        failed -
+        skippedMaxRetries -
+        deferredBackoff -
+        skippedDisconnected;
+      opts.log.warn(`Recovery time budget exceeded — ${deferred} entries deferred to next sweep`);
       break;
     }
+
+    // Skip entries targeting a channel that is not currently connected.
+    if (opts.isChannelConnected && !opts.isChannelConnected(entry.channel, entry.accountId)) {
+      skippedDisconnected += 1;
+      continue;
+    }
+
     if (entry.retryCount >= MAX_RETRIES) {
       opts.log.warn(
         `Delivery ${entry.id} exceeded max retries (${entry.retryCount}/${MAX_RETRIES}) — moving to failed/`,
@@ -412,9 +439,110 @@ export async function recoverPendingDeliveries(opts: {
   }
 
   opts.log.info(
-    `Delivery recovery complete: ${recovered} recovered, ${failed} failed, ${skippedMaxRetries} skipped (max retries), ${deferredBackoff} deferred (backoff)`,
+    `Delivery recovery complete: ${recovered} recovered, ${failed} failed, ${skippedMaxRetries} skipped (max retries), ${deferredBackoff} deferred (backoff), ${skippedDisconnected} skipped (channel down)`,
   );
-  return { recovered, failed, skippedMaxRetries, deferredBackoff };
+  return { recovered, failed, skippedMaxRetries, deferredBackoff, skippedDisconnected };
+}
+
+// ---------------------------------------------------------------------------
+// Periodic delivery recovery timer
+// ---------------------------------------------------------------------------
+
+const DEFAULT_RECOVERY_CHECK_INTERVAL_MS = 2 * 60_000; // 2 minutes
+const DEFAULT_RECOVERY_STARTUP_GRACE_MS = 30_000; // 30 seconds
+
+export type DeliveryRecoveryTimer = {
+  stop: () => void;
+};
+
+/**
+ * Start a periodic timer that scans the delivery queue and retries pending
+ * entries whose target channel is connected.
+ *
+ * This replaces the previous startup-only recovery approach: instead of
+ * running once at boot (which races with channel connection), the timer
+ * runs every `checkIntervalMs` and only retries entries for channels that
+ * are currently connected — entries for disconnected channels are skipped
+ * without burning retries.
+ */
+export function startDeliveryRecoveryTimer(opts: {
+  deliver: DeliverFn;
+  log: RecoveryLogger;
+  cfg: OpenClawConfig;
+  /** Return true if the given channel + account is currently connected and ready to send. */
+  isChannelConnected: (channel: string, accountId?: string) => boolean;
+  stateDir?: string;
+  /** Interval between recovery sweeps. Default: 2 minutes. */
+  checkIntervalMs?: number;
+  /** Grace period after start before the first sweep. Default: 30 seconds. */
+  startupGraceMs?: number;
+  /** Maximum wall-clock time per sweep. Default: 60 seconds. */
+  maxRecoveryMs?: number;
+  abortSignal?: AbortSignal;
+}): DeliveryRecoveryTimer {
+  const {
+    deliver,
+    log,
+    cfg,
+    isChannelConnected,
+    stateDir,
+    checkIntervalMs = DEFAULT_RECOVERY_CHECK_INTERVAL_MS,
+    startupGraceMs = DEFAULT_RECOVERY_STARTUP_GRACE_MS,
+    maxRecoveryMs = 60_000,
+    abortSignal,
+  } = opts;
+
+  let stopped = false;
+  let sweepInFlight = false;
+  let timer: ReturnType<typeof setInterval> | null = null;
+  const startedAt = Date.now();
+
+  async function runSweep() {
+    if (stopped || sweepInFlight) {
+      return;
+    }
+    if (Date.now() - startedAt < startupGraceMs) {
+      return;
+    }
+    sweepInFlight = true;
+    try {
+      await recoverPendingDeliveries({
+        deliver,
+        log,
+        cfg,
+        stateDir,
+        maxRecoveryMs,
+        isChannelConnected,
+      });
+    } catch (err) {
+      log.error(`Delivery recovery sweep failed: ${String(err)}`);
+    } finally {
+      sweepInFlight = false;
+    }
+  }
+
+  function stop() {
+    stopped = true;
+    if (timer) {
+      clearInterval(timer);
+      timer = null;
+    }
+  }
+
+  if (abortSignal?.aborted) {
+    stopped = true;
+  } else {
+    abortSignal?.addEventListener("abort", stop, { once: true });
+    timer = setInterval(() => void runSweep(), checkIntervalMs);
+    if (typeof timer === "object" && "unref" in timer) {
+      timer.unref();
+    }
+    log.info(
+      `Delivery recovery timer started (interval: ${Math.round(checkIntervalMs / 1000)}s, startup-grace: ${Math.round(startupGraceMs / 1000)}s)`,
+    );
+  }
+
+  return { stop };
 }
 
 export { MAX_RETRIES };

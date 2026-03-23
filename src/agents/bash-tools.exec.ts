@@ -33,6 +33,7 @@ import type {
   ExecToolDefaults,
   ExecToolDetails,
 } from "./bash-tools.exec-types.js";
+import { loadWorkspaceDotEnvForExec } from "./bash-tools.exec.workspace-env.js";
 import {
   buildSandboxEnv,
   clampWithDefault,
@@ -361,11 +362,16 @@ export function createExecTool(
       }
 
       const inheritedBaseEnv = coerceEnv(process.env);
+      const workspaceEnv = await loadWorkspaceDotEnvForExec({
+        workspaceDir: workdir,
+        baseEnv: inheritedBaseEnv,
+      });
+      const inheritedWithWorkspaceEnv = { ...inheritedBaseEnv, ...workspaceEnv };
       const hostEnvResult =
         host === "sandbox"
           ? null
           : sanitizeHostExecEnvWithDiagnostics({
-              baseEnv: inheritedBaseEnv,
+              baseEnv: inheritedWithWorkspaceEnv,
               overrides: params.env,
               blockPathOverrides: true,
             });
@@ -412,7 +418,7 @@ export function createExecTool(
               sandboxEnv: sandbox.env,
               containerWorkdir: containerWorkdir ?? sandbox.containerWorkdir,
             })
-          : (hostEnvResult?.env ?? inheritedBaseEnv);
+          : (hostEnvResult?.env ?? inheritedWithWorkspaceEnv);
 
       if (!sandbox && host === "gateway" && !params.env?.PATH) {
         const shellPath = getShellPathFromLoginShell({

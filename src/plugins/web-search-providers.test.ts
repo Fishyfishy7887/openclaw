@@ -6,6 +6,7 @@ describe("resolveBundledPluginWebSearchProviders", () => {
     const providers = resolveBundledPluginWebSearchProviders({});
 
     expect(providers.map((provider) => `${provider.pluginId}:${provider.id}`)).toEqual([
+      "baidu:baidu",
       "brave:brave",
       "google:gemini",
       "xai:grok",
@@ -16,6 +17,7 @@ describe("resolveBundledPluginWebSearchProviders", () => {
       "tavily:tavily",
     ]);
     expect(providers.map((provider) => provider.credentialPath)).toEqual([
+      "plugins.entries.baidu.config.webSearch.apiKey",
       "plugins.entries.brave.config.webSearch.apiKey",
       "plugins.entries.google.config.webSearch.apiKey",
       "plugins.entries.xai.config.webSearch.apiKey",
@@ -44,6 +46,7 @@ describe("resolveBundledPluginWebSearchProviders", () => {
     });
 
     expect(providers.map((provider) => provider.pluginId)).toEqual([
+      "baidu",
       "brave",
       "google",
       "xai",
@@ -99,6 +102,7 @@ describe("resolveBundledPluginWebSearchProviders", () => {
     });
 
     expect(providers.map((provider) => `${provider.pluginId}:${provider.id}`)).toEqual([
+      "baidu:baidu",
       "brave:brave",
       "google:gemini",
       "xai:grok",

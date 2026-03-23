@@ -10,10 +10,38 @@ vi.mock("../infra/system-events.js", () => ({
 
 import { requestHeartbeatNow } from "../infra/heartbeat-wake.js";
 import { enqueueSystemEvent } from "../infra/system-events.js";
-import { emitExecSystemEvent } from "./bash-tools.exec-runtime.js";
+import { detectCursorKeyMode, emitExecSystemEvent } from "./bash-tools.exec-runtime.js";
 
 const requestHeartbeatNowMock = vi.mocked(requestHeartbeatNow);
 const enqueueSystemEventMock = vi.mocked(enqueueSystemEvent);
+
+describe("detectCursorKeyMode", () => {
+  it("returns null when no toggle found", () => {
+    expect(detectCursorKeyMode("hello world")).toBe(null);
+    expect(detectCursorKeyMode("")).toBe(null);
+  });
+
+  it("detects smkx (application mode)", () => {
+    expect(detectCursorKeyMode("\x1b[?1h")).toBe("application");
+    expect(detectCursorKeyMode("\x1b[?1h\x1b=")).toBe("application");
+    expect(detectCursorKeyMode("before \x1b[?1h after")).toBe("application");
+  });
+
+  it("detects rmkx (normal mode)", () => {
+    expect(detectCursorKeyMode("\x1b[?1l")).toBe("normal");
+    expect(detectCursorKeyMode("\x1b[?1l\x1b>")).toBe("normal");
+    expect(detectCursorKeyMode("before \x1b[?1l after")).toBe("normal");
+  });
+
+  it("last toggle wins when both present", () => {
+    // smkx first, then rmkx - should be normal
+    expect(detectCursorKeyMode("\x1b[?1h\x1b[?1l")).toBe("normal");
+    // rmkx first, then smkx - should be application
+    expect(detectCursorKeyMode("\x1b[?1l\x1b[?1h")).toBe("application");
+    // Multiple toggles - last one wins
+    expect(detectCursorKeyMode("\x1b[?1h\x1b[?1l\x1b[?1h")).toBe("application");
+  });
+});
 
 describe("emitExecSystemEvent", () => {
   beforeEach(() => {

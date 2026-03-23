@@ -101,9 +101,24 @@ type CachedPluginState = {
 };
 
 const MAX_PLUGIN_REGISTRY_CACHE_ENTRIES = 128;
+// Use a process-global cache so all bundler-emitted copies of this module
+// share a single registry Map.  Without this, each chunk gets its own
+// module-scoped Map and cross-chunk calls produce cache misses, causing
+// redundant full plugin discovery + activation cycles.  See #47429, #48380.
 let pluginRegistryCacheEntryCap = MAX_PLUGIN_REGISTRY_CACHE_ENTRIES;
-const registryCache = new Map<string, CachedPluginState>();
-const openAllowlistWarningCache = new Set<string>();
+const registryCache: Map<string, CachedPluginState> =
+  ((globalThis as Record<string, unknown>).__ocPluginRegistryCache as
+    | Map<string, CachedPluginState>
+    | undefined) ??
+  ((globalThis as Record<string, unknown>).__ocPluginRegistryCache = new Map<
+    string,
+    CachedPluginState
+  >());
+const openAllowlistWarningCache: Set<string> =
+  ((globalThis as Record<string, unknown>).__ocPluginAllowlistWarningCache as
+    | Set<string>
+    | undefined) ??
+  ((globalThis as Record<string, unknown>).__ocPluginAllowlistWarningCache = new Set<string>());
 const LAZY_RUNTIME_REFLECTION_KEYS = [
   "version",
   "config",

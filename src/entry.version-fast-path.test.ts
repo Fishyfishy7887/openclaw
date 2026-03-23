@@ -10,7 +10,9 @@ const isRootVersionInvocationMock = vi.hoisted(() => vi.fn(() => true));
 const normalizeEnvMock = vi.hoisted(() => vi.fn());
 const normalizeWindowsArgvMock = vi.hoisted(() => vi.fn((argv: string[]) => argv));
 const parseCliProfileArgsMock = vi.hoisted(() => vi.fn((argv: string[]) => ({ ok: true, argv })));
+const resolveCliContainerTargetMock = vi.hoisted(() => vi.fn<() => string | null>(() => null));
 const resolveCommitHashMock = vi.hoisted(() => vi.fn<() => string | null>(() => "abc1234"));
+const runCliMock = vi.hoisted(() => vi.fn(async () => {}));
 const shouldSkipRespawnForArgvMock = vi.hoisted(() => vi.fn(() => true));
 
 vi.mock("./cli/argv.js", () => ({
@@ -18,9 +20,18 @@ vi.mock("./cli/argv.js", () => ({
   isRootVersionInvocation: isRootVersionInvocationMock,
 }));
 
+vi.mock("./cli/container-target.js", () => ({
+  parseCliContainerArgs: (argv: string[]) => ({ ok: true, container: null, argv }),
+  resolveCliContainerTarget: resolveCliContainerTargetMock,
+}));
+
 vi.mock("./cli/profile.js", () => ({
   applyCliProfileEnv: applyCliProfileEnvMock,
   parseCliProfileArgs: parseCliProfileArgsMock,
+}));
+
+vi.mock("./cli/run-main.js", () => ({
+  runCli: runCliMock,
 }));
 
 vi.mock("./cli/respawn-policy.js", () => ({
@@ -98,6 +109,21 @@ describe("entry root version fast path", () => {
       expect(logSpy).toHaveBeenCalledWith("OpenClaw 9.9.9-test");
       expect(exitSpy).toHaveBeenCalledWith(0);
     });
+
+    logSpy.mockRestore();
+  });
+
+  it("skips the host version fast path when a container target is active", async () => {
+    resolveCliContainerTargetMock.mockReturnValue("demo");
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+
+    await import("./entry.js");
+
+    await vi.waitFor(() => {
+      expect(runCliMock).toHaveBeenCalledWith(["node", "openclaw", "--version"]);
+    });
+    expect(logSpy).not.toHaveBeenCalled();
+    expect(exitSpy).not.toHaveBeenCalled();
 
     logSpy.mockRestore();
   });

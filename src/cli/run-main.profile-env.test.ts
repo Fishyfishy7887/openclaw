@@ -42,11 +42,13 @@ describe("runCli profile env bootstrap", () => {
   const originalProfile = process.env.OPENCLAW_PROFILE;
   const originalStateDir = process.env.OPENCLAW_STATE_DIR;
   const originalConfigPath = process.env.OPENCLAW_CONFIG_PATH;
+  const originalContainer = process.env.OPENCLAW_CONTAINER;
 
   beforeEach(() => {
     delete process.env.OPENCLAW_PROFILE;
     delete process.env.OPENCLAW_STATE_DIR;
     delete process.env.OPENCLAW_CONFIG_PATH;
+    delete process.env.OPENCLAW_CONTAINER;
     dotenvState.state.profileAtDotenvLoad = undefined;
     dotenvState.loadDotEnv.mockClear();
   });
@@ -67,6 +69,11 @@ describe("runCli profile env bootstrap", () => {
     } else {
       process.env.OPENCLAW_CONFIG_PATH = originalConfigPath;
     }
+    if (originalContainer === undefined) {
+      delete process.env.OPENCLAW_CONTAINER;
+    } else {
+      process.env.OPENCLAW_CONTAINER = originalContainer;
+    }
   });
 
   it("applies --profile before dotenv loading", async () => {
@@ -75,5 +82,14 @@ describe("runCli profile env bootstrap", () => {
     expect(dotenvState.loadDotEnv).toHaveBeenCalledOnce();
     expect(dotenvState.state.profileAtDotenvLoad).toBe("rawdog");
     expect(process.env.OPENCLAW_PROFILE).toBe("rawdog");
+  });
+
+  it("rejects --container combined with --profile", async () => {
+    await expect(
+      runCli(["node", "openclaw", "--container", "demo", "--profile", "rawdog", "status"]),
+    ).rejects.toThrow("--container cannot be combined with --profile or --dev");
+
+    expect(dotenvState.loadDotEnv).not.toHaveBeenCalled();
+    expect(process.env.OPENCLAW_PROFILE).toBeUndefined();
   });
 });

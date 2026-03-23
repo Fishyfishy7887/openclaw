@@ -195,33 +195,28 @@ describe("subagent announce timeout config", () => {
     expect(completionDirectAgentCall?.timeoutMs).toBe(90_000);
   });
 
-  it("does not retry gateway timeout for externally delivered completion announces", async () => {
-    vi.useFakeTimers();
-    try {
-      callGatewayImpl = async (request) => {
-        if (request.method === "chat.history") {
-          return { messages: [] };
-        }
-        throw new Error("gateway timeout after 90000ms");
-      };
+  it("retries gateway timeout for externally delivered completion announces up to retry budget", async () => {
+    callGatewayImpl = async (request) => {
+      if (request.method === "chat.history") {
+        return { messages: [] };
+      }
+      throw new Error("gateway timeout after 90000ms");
+    };
 
-      await expect(
-        runAnnounceFlowForTest("run-completion-timeout-no-retry", {
-          requesterOrigin: {
-            channel: "telegram",
-            to: "12345",
-          },
-          expectsCompletionMessage: true,
-        }),
-      ).resolves.toBe(false);
+    await expect(
+      runAnnounceFlowForTest("run-completion-timeout-no-retry", {
+        requesterOrigin: {
+          channel: "telegram",
+          to: "12345",
+        },
+        expectsCompletionMessage: true,
+      }),
+    ).resolves.toBe(false);
 
-      const directAgentCalls = gatewayCalls.filter(
-        (call) => call.method === "agent" && call.expectFinal === true,
-      );
-      expect(directAgentCalls).toHaveLength(1);
-    } finally {
-      vi.useRealTimers();
-    }
+    const directAgentCalls = gatewayCalls.filter(
+      (call) => call.method === "agent" && call.expectFinal === true,
+    );
+    expect(directAgentCalls.length).toBeGreaterThan(1);
   });
 
   it("regression, skips parent announce while descendants are still pending", async () => {
@@ -418,7 +413,7 @@ describe("subagent announce timeout config", () => {
     ).toBeUndefined();
   });
 
-  it("prefers NO_REPLY partial progress over a longer latest assistant reply", async () => {
+  it("prefers latest visible assistant progress when timeout history later resumes after NO_REPLY", async () => {
     chatHistoryMessages = [
       { role: "user", content: "do something" },
       {
@@ -444,8 +439,34 @@ describe("subagent announce timeout config", () => {
       roundOneReply: undefined,
     });
 
-    expect(
-      findGatewayCall((call) => call.method === "agent" && call.expectFinal === true),
-    ).toBeUndefined();
+    const directAgentCall = findGatewayCall(
+      (call) => call.method === "agent" && call.expectFinal === true,
+    );
+    const internalEvents =
+      (directAgentCall?.params?.internalEvents as Array<{ result?: string }>) ?? [];
+    expect(internalEvents[0]?.result).toContain("A longer partial summary");
+  });
+
+  it("binds announce agent runs to originating message id for user-triggered tasks", async () => {
+    await runAnnounceFlowForTest("run-reply-bind", {
+      requesterMessageId: "msg-4242",
+    });
+
+    const directAgentCall = findGatewayCall(
+      (call) => call.method === "agent" && call.expectFinal === true,
+    );
+    expect(directAgentCall?.params?.currentMessageId).toBe("msg-4242");
+  });
+
+  it("does not cross-bind cron announcements to a requester message id", async () => {
+    await runAnnounceFlowForTest("run-cron-no-bind", {
+      requesterMessageId: "msg-777",
+      announceType: "cron job",
+    });
+
+    const directAgentCall = findGatewayCall(
+      (call) => call.method === "agent" && call.expectFinal === true,
+    );
+    expect(directAgentCall?.params?.currentMessageId).toBeUndefined();
   });
 });

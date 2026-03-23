@@ -542,7 +542,7 @@ async function runWebFetch(params: WebFetchRuntimeParams): Promise<Record<string
   let finalUrl = params.url;
 
   // Build SSRF policy from config
-  const policy = params.ssrfPolicy?.allowRfc2544BenchmarkRange
+  const policy = params.ssrfPolicy?.allowRfc2544BenchmarkRange === true
     ? { allowRfc2544BenchmarkRange: true }
     : undefined;
 

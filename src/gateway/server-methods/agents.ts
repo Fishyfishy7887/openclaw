@@ -25,7 +25,7 @@ import {
   listAgentEntries,
   pruneAgentConfig,
 } from "../../commands/agents.config.js";
-import { loadConfig, writeConfigFile } from "../../config/config.js";
+import { clearConfigCache, loadConfig, writeConfigFile } from "../../config/config.js";
 import { resolveSessionTranscriptsDirForAgent } from "../../config/sessions/paths.js";
 import { sameFileIdentity } from "../../infra/file-identity.js";
 import { SafeOpenError, readLocalFileSafely, writeFileWithinRoot } from "../../infra/fs-safe.js";
@@ -64,6 +64,96 @@ const BOOTSTRAP_FILE_NAMES_POST_ONBOARDING = BOOTSTRAP_FILE_NAMES.filter(
 const MEMORY_FILE_NAMES = [DEFAULT_MEMORY_FILENAME, DEFAULT_MEMORY_ALT_FILENAME] as const;
 
 const ALLOWED_FILE_NAMES = new Set<string>([...BOOTSTRAP_FILE_NAMES, ...MEMORY_FILE_NAMES]);
+
+const DEFAULT_AGENT_CREATE_READY_TIMEOUT_MS = 3000;
+const DEFAULT_AGENT_CREATE_READY_POLL_MS = 25;
+
+function resolvePositiveIntFromEnv(name: string, fallback: number): number {
+  const raw = process.env[name]?.trim();
+  if (!raw) {
+    return fallback;
+  }
+  const parsed = Number.parseInt(raw, 10);
+  if (!Number.isFinite(parsed) || parsed <= 0) {
+    return fallback;
+  }
+  return parsed;
+}
+
+function resolveAgentCreateReadyTimeoutMs(): number {
+  return resolvePositiveIntFromEnv(
+    "OPENCLAW_GATEWAY_AGENT_CREATE_READY_TIMEOUT_MS",
+    DEFAULT_AGENT_CREATE_READY_TIMEOUT_MS,
+  );
+}
+
+function resolveAgentCreateReadyPollMs(): number {
+  return resolvePositiveIntFromEnv(
+    "OPENCLAW_GATEWAY_AGENT_CREATE_READY_POLL_MS",
+    DEFAULT_AGENT_CREATE_READY_POLL_MS,
+  );
+}
+
+function delayMs(durationMs: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, durationMs);
+  });
+}
+
+const AGENT_READY_TIMEOUT = Symbol("agent-ready-timeout");
+
+async function waitForAgentReady(params: {
+  agentId: string;
+  refreshRuntimeConfigFromDisk?: () => Promise<void>;
+}): Promise<{ ok: true } | { ok: false }> {
+  const timeoutMs = resolveAgentCreateReadyTimeoutMs();
+  const pollMs = resolveAgentCreateReadyPollMs();
+  const refreshIntervalMs = Math.max(50, pollMs);
+  const deadline = Date.now() + timeoutMs;
+  let lastRefreshAtMs = 0;
+
+  for (;;) {
+    const now = Date.now();
+    clearConfigCache();
+    // Readiness must reflect runtime visibility because follow-up RPCs resolve
+    // agent IDs from loadConfig().
+    const cfg = loadConfig();
+    const foundInEntries = findAgentEntryIndex(listAgentEntries(cfg), params.agentId) >= 0;
+    const resolvableForFiles = resolveAgentIdOrError(params.agentId, cfg) === params.agentId;
+    if (foundInEntries && resolvableForFiles) {
+      return { ok: true };
+    }
+    const remainingMsBeforeRefresh = deadline - now;
+    if (remainingMsBeforeRefresh <= 0) {
+      return { ok: false };
+    }
+    if (
+      now - lastRefreshAtMs >= refreshIntervalMs &&
+      typeof params.refreshRuntimeConfigFromDisk === "function"
+    ) {
+      lastRefreshAtMs = now;
+      try {
+        await Promise.race([
+          params.refreshRuntimeConfigFromDisk(),
+          delayMs(remainingMsBeforeRefresh).then(() => {
+            throw AGENT_READY_TIMEOUT;
+          }),
+        ]);
+      } catch (error) {
+        if (error === AGENT_READY_TIMEOUT) {
+          return { ok: false };
+        }
+        // Best-effort: transient refresh failures should not prevent retries.
+      }
+    }
+
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) {
+      return { ok: false };
+    }
+    await delayMs(Math.min(pollMs, remainingMs));
+  }
+}
 
 function resolveAgentWorkspaceFileOrRespondError(
   params: Record<string, unknown>,
@@ -473,7 +563,7 @@ export const agentsHandlers: GatewayRequestHandlers = {
     const result = listAgentsForGateway(cfg);
     respond(true, result, undefined);
   },
-  "agents.create": async ({ params, respond }) => {
+  "agents.create": async ({ params, respond, context }) => {
     if (!validateAgentsCreateParams(params)) {
       respond(
         false,
@@ -542,6 +632,26 @@ export const agentsHandlers: GatewayRequestHandlers = {
       "",
     ];
     await fs.appendFile(identityPath, lines.join("\n"), "utf-8");
+
+    const refreshRuntimeConfigForCreate =
+      typeof context.refreshRuntimeConfigFromDisk === "function"
+        ? async () => await context.refreshRuntimeConfigFromDisk?.()
+        : undefined;
+    const ready = await waitForAgentReady({
+      agentId,
+      refreshRuntimeConfigFromDisk: refreshRuntimeConfigForCreate,
+    });
+    if (!ready.ok) {
+      respond(
+        false,
+        undefined,
+        errorShape(
+          ErrorCodes.AGENT_TIMEOUT,
+          `agent "${agentId}" created but not yet resolvable after ${resolveAgentCreateReadyTimeoutMs()}ms`,
+        ),
+      );
+      return;
+    }
 
     respond(true, { ok: true, agentId, name: rawName, workspace: workspaceDir }, undefined);
   },

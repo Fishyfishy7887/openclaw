@@ -2,6 +2,7 @@ import path from "node:path";
 import { resolveAgentWorkspaceDir, resolveDefaultAgentId } from "../agents/agent-scope.js";
 import { getActiveEmbeddedRunCount } from "../agents/pi-embedded-runner/runs.js";
 import { registerSkillsChangeListener } from "../agents/skills/refresh.js";
+import { stableStringify } from "../agents/stable-stringify.js";
 import { initSubagentRegistry } from "../agents/subagent-registry.js";
 import { getTotalPendingReplies } from "../auto-reply/reply/dispatcher-registry.js";
 import type { CanvasHostServer } from "../canvas-host/server.js";
@@ -13,6 +14,7 @@ import {
   type ConfigFileSnapshot,
   type OpenClawConfig,
   applyConfigOverrides,
+  getRuntimeConfigSourceSnapshot,
   isNixMode,
   loadConfig,
   migrateLegacyConfig,
@@ -74,7 +76,7 @@ import { onSessionTranscriptUpdate } from "../sessions/transcript-events.js";
 import { runSetupWizard } from "../wizard/setup.js";
 import { createAuthRateLimiter, type AuthRateLimiter } from "./auth-rate-limit.js";
 import { startChannelHealthMonitor } from "./channel-health-monitor.js";
-import { startGatewayConfigReloader } from "./config-reload.js";
+import { resolveGatewayReloadSettings, startGatewayConfigReloader } from "./config-reload.js";
 import type { ControlUiRootState } from "./control-ui.js";
 import {
   GATEWAY_EVENT_UPDATE_AVAILABLE,
@@ -434,6 +436,7 @@ export async function startGatewayServer(
     });
   };
   let secretsActivationTail: Promise<void> = Promise.resolve();
+  let runtimeSecretsActivationSerial = 0;
   const runWithSecretsActivationLock = async <T>(operation: () => Promise<T>): Promise<T> => {
     const run = secretsActivationTail.then(operation, operation);
     secretsActivationTail = run.then(
@@ -451,6 +454,7 @@ export async function startGatewayServer(
         const prepared = await prepareSecretsRuntimeSnapshot({ config });
         if (params.activate) {
           activateSecretsRuntimeSnapshot(prepared);
+          runtimeSecretsActivationSerial += 1;
           logGatewayAuthSurfaceDiagnostics(prepared);
         }
         for (const warning of prepared.warnings) {
@@ -487,7 +491,6 @@ export async function startGatewayServer(
         throw err;
       }
     });
-
   let cfgAtStart: OpenClawConfig;
   const startupRuntimeConfig = applyConfigOverrides(configSnapshot.config);
   const authBootstrap = await prepareGatewayStartupConfig({
@@ -1064,6 +1067,31 @@ export async function startGatewayServer(
 
   const canvasHostServerPort = (canvasHostServer as CanvasHostServer | null)?.port;
 
+  const refreshRuntimeConfigFromDisk: import("./server-methods/types.js").GatewayRequestContext["refreshRuntimeConfigFromDisk"] =
+    async (configOverride) => {
+      if (!getActiveSecretsRuntimeSnapshot()) {
+        return;
+      }
+      if (configOverride) {
+        await activateRuntimeSecrets(configOverride, { reason: "reload", activate: true });
+        return;
+      }
+      const reloadMode = resolveGatewayReloadSettings(loadConfig()).mode;
+      if (reloadMode === "off" || reloadMode === "restart") {
+        return;
+      }
+      const runtimeSourceConfig = getRuntimeConfigSourceSnapshot();
+      if (runtimeSourceConfig) {
+        await activateRuntimeSecrets(runtimeSourceConfig, { reason: "reload", activate: true });
+        return;
+      }
+      const snapshot = await readConfigFileSnapshot();
+      if (!snapshot.exists || !snapshot.valid) {
+        return;
+      }
+      await activateRuntimeSecrets(snapshot.resolved, { reason: "reload", activate: true });
+    };
+
   const gatewayRequestContext: import("./server-methods/types.js").GatewayRequestContext = {
     deps,
     cron,
@@ -1124,6 +1152,7 @@ export async function startGatewayServer(
     markChannelLoggedOut,
     wizardRunner,
     broadcastVoiceWakeChanged,
+    refreshRuntimeConfigFromDisk,
   };
 
   // Store the gateway context as a fallback for plugin subagent dispatch
@@ -1276,14 +1305,31 @@ export async function startGatewayServer(
               reason: "reload",
               activate: true,
             });
+            const preparedActivationSerial = runtimeSecretsActivationSerial;
+            const preparedConfigKey = stableStringify(prepared.config);
             try {
               await applyHotReload(plan, prepared.config);
             } catch (err) {
-              if (previousSnapshot) {
-                activateSecretsRuntimeSnapshot(previousSnapshot);
-              } else {
-                clearSecretsRuntimeSnapshot();
-              }
+              await runWithSecretsActivationLock(async () => {
+                const activeSnapshot = getActiveSecretsRuntimeSnapshot();
+                const activeConfigKey = activeSnapshot
+                  ? stableStringify(activeSnapshot.config)
+                  : null;
+                if (
+                  runtimeSecretsActivationSerial !== preparedActivationSerial &&
+                  activeConfigKey !== preparedConfigKey
+                ) {
+                  logReload.warn(
+                    "gateway: skipping hot-reload snapshot rollback because runtime snapshot advanced",
+                  );
+                  return;
+                }
+                if (previousSnapshot) {
+                  activateSecretsRuntimeSnapshot(previousSnapshot);
+                } else {
+                  clearSecretsRuntimeSnapshot();
+                }
+              });
               throw err;
             }
           },

@@ -16,8 +16,8 @@ describe("stripTelegramInternalPrefixes", () => {
     expect(stripTelegramInternalPrefixes("telegram:group:-100123")).toBe("-100123");
   });
 
-  it("does not strip group prefix without telegram prefix", () => {
-    expect(stripTelegramInternalPrefixes("group:-100123")).toBe("group:-100123");
+  it("strips bare group prefix (announce target form)", () => {
+    expect(stripTelegramInternalPrefixes("group:-100123")).toBe("-100123");
   });
 
   it("is idempotent", () => {
@@ -78,6 +78,14 @@ describe("parseTelegramTarget", () => {
       chatType: "group",
     });
   });
+
+  it("strips bare group prefix before parsing (announce target)", () => {
+    expect(parseTelegramTarget("group:-1001234567890:topic:456")).toEqual({
+      chatId: "-1001234567890",
+      messageThreadId: 456,
+      chatType: "group",
+    });
+  });
 });
 
 describe("normalizeTelegramChatId", () => {
@@ -91,6 +99,10 @@ describe("normalizeTelegramChatId", () => {
   it("keeps numeric chat ids unchanged", () => {
     expect(normalizeTelegramChatId("-1001234567890")).toBe("-1001234567890");
     expect(normalizeTelegramChatId("123456789")).toBe("123456789");
+  });
+
+  it("strips group prefix to extract numeric chat id", () => {
+    expect(normalizeTelegramChatId("group:-1001234567890")).toBe("-1001234567890");
   });
 
   it("returns undefined for empty input", () => {

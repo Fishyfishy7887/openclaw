@@ -16,8 +16,8 @@ export function stripTelegramInternalPrefixes(to: string): string {
         strippedTelegramPrefix = true;
         return trimmed.replace(/^(telegram|tg):/i, "").trim();
       }
-      // Legacy internal form: `telegram:group:<id>` (still emitted by session keys).
-      if (strippedTelegramPrefix && /^group:/i.test(trimmed)) {
+      // Internal form: `group:<id>` (emitted by session keys and announce targets).
+      if (/^group:/i.test(trimmed)) {
         return trimmed.replace(/^group:/i, "").trim();
       }
       return trimmed;

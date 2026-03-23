@@ -348,7 +348,7 @@ export async function runEmbeddedPiAgent(
       if (hookRunner?.hasHooks("before_agent_start")) {
         try {
           legacyBeforeAgentStartResult = await hookRunner.runBeforeAgentStart(
-            { prompt: params.prompt },
+            { prompt: params.prompt, rawBody: params.rawBody },
             hookCtx,
           );
           modelResolveOverride = {
@@ -960,6 +960,7 @@ export async function runEmbeddedPiAgent(
             contextTokenBudget: ctxInfo.tokens,
             skillsSnapshot: params.skillsSnapshot,
             prompt,
+            rawBody: params.rawBody,
             images: params.images,
             clientTools: params.clientTools,
             disableTools: params.disableTools,

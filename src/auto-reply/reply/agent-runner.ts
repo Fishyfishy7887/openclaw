@@ -64,8 +64,9 @@ let agentRunnerMemoryRuntimePromise: Promise<
   typeof import("./agent-runner-memory.runtime.js")
 > | null = null;
 let usageCostRuntimePromise: Promise<typeof import("./usage-cost.runtime.js")> | null = null;
-let contextTokensRuntimePromise: Promise<typeof import("../../agents/context-tokens.runtime.js")> | null =
-  null;
+let contextTokensRuntimePromise: Promise<
+  typeof import("../../agents/context-tokens.runtime.js")
+> | null = null;
 
 function loadPiEmbeddedQueueRuntime() {
   piEmbeddedQueueRuntimePromise ??= import("../../agents/pi-embedded-queue.runtime.js");
@@ -94,6 +95,7 @@ function loadContextTokensRuntime() {
 
 export async function runReplyAgent(params: {
   commandBody: string;
+  rawBody?: string;
   followupRun: FollowupRun;
   queueKey: string;
   resolvedQueue: QueueSettings;
@@ -389,6 +391,7 @@ export async function runReplyAgent(params: {
     const { runAgentTurnWithFallback } = await loadAgentRunnerExecutionRuntime();
     const runOutcome = await runAgentTurnWithFallback({
       commandBody,
+      rawBody: params.rawBody,
       followupRun,
       sessionCtx,
       opts,

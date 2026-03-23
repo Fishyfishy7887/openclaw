@@ -29,6 +29,7 @@ import type {
 type SqliteDatabase = import("node:sqlite").DatabaseSync;
 import type {
   ResolvedMemoryBackendConfig,
+  ResolvedQmdCollection,
   ResolvedQmdConfig,
   ResolvedQmdMcporterConfig,
 } from "./backend-config.js";
@@ -161,8 +162,9 @@ export class QmdMemoryManager implements MemorySearchManager {
   private readonly xdgCacheHome: string;
   private readonly indexPath: string;
   private readonly env: NodeJS.ProcessEnv;
-  private readonly managedCollectionNames: string[];
+  private managedCollectionNames: string[];
   private readonly collectionRoots = new Map<string, CollectionRoot>();
+  private readonly collectionAliases = new Map<string, string>();
   private readonly sources = new Set<MemorySource>();
   private readonly docPathCache = new Map<
     string,
@@ -289,10 +291,12 @@ export class QmdMemoryManager implements MemorySearchManager {
 
   private bootstrapCollections(): void {
     this.collectionRoots.clear();
+    this.collectionAliases.clear();
     this.sources.clear();
     for (const collection of this.qmd.collections) {
       const kind: MemorySource = collection.kind === "sessions" ? "sessions" : "memory";
       this.collectionRoots.set(collection.name, { path: collection.path, kind });
+      this.collectionAliases.set(collection.name, collection.name);
       this.sources.add(kind);
     }
   }
@@ -336,13 +340,29 @@ export class QmdMemoryManager implements MemorySearchManager {
             addErrorMessage: message,
           });
           if (!rebound) {
-            log.warn(`qmd collection add skipped for ${collection.name}: ${message}`);
+            // Fallback: try path-only alias (less strict than path+pattern rebind).
+            const aliasName = this.findCollectionByPath(collection, existing);
+            if (aliasName) {
+              this.collectionAliases.set(collection.name, aliasName);
+              if (!this.collectionRoots.has(aliasName)) {
+                const rootKind: MemorySource =
+                  collection.kind === "sessions" ? "sessions" : "memory";
+                this.collectionRoots.set(aliasName, { path: collection.path, kind: rootKind });
+              }
+              log.info(
+                `qmd collection ${collection.name} remapped to existing collection ${aliasName} (same path)`,
+              );
+            } else {
+              log.warn(`qmd collection add skipped for ${collection.name}: ${message}`);
+            }
           }
           continue;
         }
         log.warn(`qmd collection add failed for ${collection.name}: ${message}`);
       }
     }
+    // Recompute managed names after potential alias discoveries.
+    this.managedCollectionNames = this.computeManagedCollectionNames();
   }
 
   private async listCollectionsBestEffort(): Promise<Map<string, ListedCollection>> {
@@ -378,6 +398,22 @@ export class QmdMemoryManager implements MemorySearchManager {
       return name;
     }
     return null;
+  }
+
+  private findCollectionByPath(
+    target: ResolvedQmdCollection,
+    existing: Map<string, ListedCollection>,
+  ): string | undefined {
+    const normalizedPath = path.resolve(target.path);
+    for (const [name, details] of existing) {
+      if (name === target.name) {
+        continue;
+      }
+      if (details.path && path.resolve(details.path) === normalizedPath) {
+        return name;
+      }
+    }
+    return undefined;
   }
 
   private async tryRebindConflictingCollection(params: {
@@ -2044,12 +2080,16 @@ export class QmdMemoryManager implements MemorySearchManager {
     const seen = new Set<string>();
     const names: string[] = [];
     for (const collection of this.qmd.collections) {
-      const name = collection.name?.trim();
-      if (!name || seen.has(name)) {
+      const configName = collection.name?.trim();
+      if (!configName) {
         continue;
       }
-      seen.add(name);
-      names.push(name);
+      const resolved = this.collectionAliases.get(configName) ?? configName;
+      if (seen.has(resolved)) {
+        continue;
+      }
+      seen.add(resolved);
+      names.push(resolved);
     }
     return names;
   }

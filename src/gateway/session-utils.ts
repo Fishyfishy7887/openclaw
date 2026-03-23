@@ -845,6 +845,17 @@ function mergeSessionEntryIntoCombined(params: {
   }
 }
 
+function ensureMainSessionKey(
+  cfg: OpenClawConfig,
+  combined: Record<string, SessionEntry>,
+): void {
+  const mainKey = resolveMainSessionKey(cfg);
+  if (!mainKey || combined[mainKey]) {
+    return;
+  }
+  combined[mainKey] = { sessionId: "", updatedAt: 0 };
+}
+
 export function loadCombinedSessionStoreForGateway(cfg: OpenClawConfig): {
   storePath: string;
   store: Record<string, SessionEntry>;
@@ -865,6 +876,7 @@ export function loadCombinedSessionStoreForGateway(cfg: OpenClawConfig): {
         canonicalKey,
       });
     }
+    ensureMainSessionKey(cfg, combined);
     return { storePath, store: combined };
   }
 
@@ -885,6 +897,8 @@ export function loadCombinedSessionStoreForGateway(cfg: OpenClawConfig): {
       });
     }
   }
+
+  ensureMainSessionKey(cfg, combined);
 
   const storePath =
     typeof storeConfig === "string" && storeConfig.trim() ? storeConfig.trim() : "(multiple)";

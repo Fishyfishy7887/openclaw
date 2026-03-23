@@ -409,12 +409,22 @@ export async function runSetupWizard(
 
   if (mode === "remote") {
     const { promptRemoteGatewayConfig } = await import("../commands/onboard-remote.js");
+    const { applyOnboardAgentDefaults, hasExplicitUserTimezone } =
+      await import("../commands/onboard-config.js");
     const { logConfigUpdated } = await import("../config/logging.js");
     let nextConfig = await promptRemoteGatewayConfig(baseConfig, prompter, {
       secretInputMode: opts.secretInputMode,
     });
+    nextConfig = {
+      ...nextConfig,
+      agents: applyOnboardAgentDefaults(nextConfig),
+    };
     nextConfig = onboardHelpers.applyWizardMetadata(nextConfig, { command: "onboard", mode });
-    await writeConfigFile(nextConfig);
+    await writeConfigFile(nextConfig, {
+      unsetPaths: hasExplicitUserTimezone(baseConfig)
+        ? undefined
+        : [["agents", "defaults", "userTimezone"]],
+    });
     logConfigUpdated(runtime);
     await prompter.outro("Remote gateway configured.");
     return;
@@ -431,7 +441,8 @@ export async function runSetupWizard(
 
   const workspaceDir = resolveUserPath(workspaceInput.trim() || onboardHelpers.DEFAULT_WORKSPACE);
 
-  const { applyLocalSetupWorkspaceConfig } = await import("../commands/onboard-config.js");
+  const { applyLocalSetupWorkspaceConfig, hasExplicitUserTimezone } =
+    await import("../commands/onboard-config.js");
   let nextConfig: OpenClawConfig = applyLocalSetupWorkspaceConfig(baseConfig, workspaceDir);
 
   const { ensureAuthProfileStore } = await import("../agents/auth-profiles.runtime.js");
@@ -574,7 +585,11 @@ export async function runSetupWizard(
   nextConfig = await setupInternalHooks(nextConfig, runtime, prompter);
 
   nextConfig = onboardHelpers.applyWizardMetadata(nextConfig, { command: "onboard", mode });
-  await writeConfigFile(nextConfig);
+  await writeConfigFile(nextConfig, {
+    unsetPaths: hasExplicitUserTimezone(baseConfig)
+      ? undefined
+      : [["agents", "defaults", "userTimezone"]],
+  });
 
   const { finalizeSetupWizard } = await import("./setup.finalize.js");
   const { launchedTui } = await finalizeSetupWizard({

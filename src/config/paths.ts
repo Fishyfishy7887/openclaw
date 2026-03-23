@@ -21,6 +21,12 @@ export const isNixMode = resolveIsNixMode();
 const LEGACY_STATE_DIRNAMES = [".clawdbot", ".moldbot", ".moltbot"] as const;
 const NEW_STATE_DIRNAME = ".openclaw";
 const CONFIG_FILENAME = "openclaw.json";
+
+/** All recognized state directory basenames (for nesting guard). */
+export const ALL_STATE_DIRNAMES: ReadonlySet<string> = new Set([
+  NEW_STATE_DIRNAME,
+  ...LEGACY_STATE_DIRNAMES,
+]);
 const LEGACY_CONFIG_FILENAMES = ["clawdbot.json", "moldbot.json", "moltbot.json"] as const;
 
 function resolveDefaultHomeDir(): string {
@@ -65,6 +71,35 @@ export function resolveStateDir(
   const override = env.OPENCLAW_STATE_DIR?.trim() || env.CLAWDBOT_STATE_DIR?.trim();
   if (override) {
     return resolveUserPath(override, env, effectiveHomedir);
+  }
+  // Nesting guard: when OPENCLAW_HOME is explicitly set and its basename is
+  // already a known state directory name, use it directly without appending.
+  const explicitHome = env.OPENCLAW_HOME?.trim();
+  if (explicitHome) {
+    const resolvedHome = effectiveHomedir();
+    if (ALL_STATE_DIRNAMES.has(path.basename(resolvedHome))) {
+      // Backward compat: if a nested state dir already exists from the old
+      // buggy behavior, prefer it so we don't orphan existing state data.
+      // Check .openclaw first (canonical migration target), then self-named
+      // dir, then others — preserving historical precedence.
+      const selfName = path.basename(resolvedHome);
+      const orderedNames = [
+        ".openclaw",
+        ...(selfName !== ".openclaw" ? [selfName] : []),
+        ...[...ALL_STATE_DIRNAMES].filter(n => n !== ".openclaw" && n !== selfName),
+      ];
+      for (const nestedName of orderedNames) {
+        const nestedState = path.join(resolvedHome, nestedName);
+        try {
+          if (fs.existsSync(nestedState)) {
+            return nestedState;
+          }
+        } catch {
+          // best-effort
+        }
+      }
+      return resolvedHome;
+    }
   }
   const newDir = newStateDir(effectiveHomedir);
   if (env.OPENCLAW_TEST_FAST === "1") {
@@ -207,6 +242,29 @@ export function resolveDefaultConfigCandidates(
   for (const dir of defaultDirs) {
     candidates.push(path.join(dir, CONFIG_FILENAME));
     candidates.push(...LEGACY_CONFIG_FILENAMES.map((name) => path.join(dir, name)));
+  }
+
+  // Nesting guard: when OPENCLAW_HOME basename is a known state dir, include
+  // it directly as a candidate location so CONFIG_PATH stays consistent with
+  // resolveStateDir (which returns OPENCLAW_HOME itself in this case).
+  // Added AFTER defaultDirs so that existing nested configs (e.g.
+  // ~/.clawdbot/.openclaw/openclaw.json) are found before flat candidates
+  // (e.g. ~/.clawdbot/clawdbot.json), matching resolveStateDir()'s preference.
+  // Skip when OPENCLAW_STATE_DIR is active — config should follow the
+  // overridden state dir, not fall back to a stale OPENCLAW_HOME flat file.
+  const explicitHome = env.OPENCLAW_HOME?.trim();
+  if (explicitHome && !openclawStateDir) {
+    const home = effectiveHomedir();
+    if (ALL_STATE_DIRNAMES.has(path.basename(home))) {
+      // Only add flat-home candidates when no nested state dir takes priority.
+      // If resolveStateDir returns a nested dir (e.g. ~/.clawdbot/.openclaw),
+      // config should follow the nested tree — not a stale flat file at OPENCLAW_HOME.
+      const resolvedState = resolveStateDir(env, homedir);
+      if (resolvedState === path.resolve(home)) {
+        candidates.push(path.join(home, CONFIG_FILENAME));
+        candidates.push(...LEGACY_CONFIG_FILENAMES.map((name) => path.join(home, name)));
+      }
+    }
   }
   return candidates;
 }

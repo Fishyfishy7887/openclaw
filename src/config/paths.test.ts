@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
+import fsSync from "node:fs";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { withTempDir } from "../test-helpers/temp-dir.js";
 import {
   resolveDefaultConfigCandidates,
@@ -138,6 +139,142 @@ describe("state + config path candidates", () => {
       const env = { OPENCLAW_STATE_DIR: overrideDir } as NodeJS.ProcessEnv;
       const resolved = resolveConfigPath(env, overrideDir, () => root);
       expect(resolved).toBe(path.join(overrideDir, "openclaw.json"));
+    });
+  });
+});
+
+describe("resolveStateDir nesting guard (#45765)", () => {
+  it("does not append .openclaw when OPENCLAW_HOME ends with .openclaw", () => {
+    const env = { OPENCLAW_HOME: "/home/user/.openclaw" } as NodeJS.ProcessEnv;
+    expect(resolveStateDir(env)).toBe(path.resolve("/home/user/.openclaw"));
+  });
+
+  it("does not append .openclaw when OPENCLAW_HOME ends with .clawdbot", () => {
+    const env = { OPENCLAW_HOME: "/home/user/.clawdbot" } as NodeJS.ProcessEnv;
+    expect(resolveStateDir(env)).toBe(path.resolve("/home/user/.clawdbot"));
+  });
+
+  it("does not append .openclaw when OPENCLAW_HOME ends with .moldbot", () => {
+    const env = { OPENCLAW_HOME: "/home/user/.moldbot" } as NodeJS.ProcessEnv;
+    expect(resolveStateDir(env)).toBe(path.resolve("/home/user/.moldbot"));
+  });
+
+  it("handles tilde expansion when OPENCLAW_HOME=~/.openclaw", () => {
+    const env = { OPENCLAW_HOME: "~/.openclaw", HOME: "/home/user" } as NodeJS.ProcessEnv;
+    expect(resolveStateDir(env)).toBe(path.resolve("/home/user/.openclaw"));
+  });
+
+  it("still appends .openclaw when OPENCLAW_HOME is not a state dir basename", () => {
+    const env = { OPENCLAW_HOME: "/srv/app" } as NodeJS.ProcessEnv;
+    expect(resolveStateDir(env)).toBe(path.resolve("/srv/app/.openclaw"));
+  });
+
+  it("still appends .openclaw when OPENCLAW_HOME is not set", () => {
+    const env = { HOME: "/home/user" } as NodeJS.ProcessEnv;
+    expect(resolveStateDir(env)).toBe(path.resolve("/home/user/.openclaw"));
+  });
+
+  it("preserves existing nested state dir for backward compat", () => {
+    const env = { OPENCLAW_HOME: "/home/user/.openclaw" } as NodeJS.ProcessEnv;
+    const nestedDir = path.resolve("/home/user/.openclaw/.openclaw");
+    vi.spyOn(fsSync, "existsSync").mockImplementation((p) => String(p) === nestedDir);
+    expect(resolveStateDir(env)).toBe(nestedDir);
+    vi.restoreAllMocks();
+  });
+
+  it("preserves existing nested legacy dir when OPENCLAW_HOME ends in legacy basename", () => {
+    const env = { OPENCLAW_HOME: "/home/user/.clawdbot" } as NodeJS.ProcessEnv;
+    const nestedDir = path.resolve("/home/user/.clawdbot/.clawdbot");
+    vi.spyOn(fsSync, "existsSync").mockImplementation((p) => String(p) === nestedDir);
+    expect(resolveStateDir(env)).toBe(nestedDir);
+    vi.restoreAllMocks();
+  });
+
+  it("preserves nested .moldbot when OPENCLAW_HOME ends in .clawdbot", () => {
+    const env = { OPENCLAW_HOME: "/home/user/.clawdbot" } as NodeJS.ProcessEnv;
+    const nestedDir = path.resolve("/home/user/.clawdbot/.moldbot");
+    vi.spyOn(fsSync, "existsSync").mockImplementation((p) => String(p) === nestedDir);
+    expect(resolveStateDir(env)).toBe(nestedDir);
+    vi.restoreAllMocks();
+  });
+
+  it("prefers .openclaw nested dir over self-named when both exist under OPENCLAW_HOME (.clawdbot)", () => {
+    const env = { OPENCLAW_HOME: "/home/user/.clawdbot" } as NodeJS.ProcessEnv;
+    const selfNested = path.resolve("/home/user/.clawdbot/.clawdbot");
+    const openclawNested = path.resolve("/home/user/.clawdbot/.openclaw");
+    vi.spyOn(fsSync, "existsSync").mockImplementation(
+      (p) => String(p) === selfNested || String(p) === openclawNested,
+    );
+    expect(resolveStateDir(env)).toBe(openclawNested);
+    vi.restoreAllMocks();
+  });
+});
+
+describe("resolveDefaultConfigCandidates nesting guard (#45765)", () => {
+  it("includes OPENCLAW_HOME dir in candidates when basename is a state dirname", () => {
+    const home = "/home/user/.clawdbot";
+    const resolvedHome = path.resolve(home);
+    const env = { OPENCLAW_HOME: home } as NodeJS.ProcessEnv;
+    const candidates = resolveDefaultConfigCandidates(env);
+
+    expect(candidates).toContain(path.join(resolvedHome, "openclaw.json"));
+    expect(candidates).toContain(path.join(resolvedHome, "clawdbot.json"));
+  });
+
+  it("does not add flat candidates when OPENCLAW_HOME basename is not a state dirname", () => {
+    const home = "/srv/app";
+    const resolvedHome = path.resolve(home);
+    const env = { OPENCLAW_HOME: home } as NodeJS.ProcessEnv;
+    const candidates = resolveDefaultConfigCandidates(env);
+
+    expect(candidates).not.toContain(path.join(resolvedHome, "openclaw.json"));
+    expect(candidates).toContain(path.join(resolvedHome, ".openclaw", "openclaw.json"));
+  });
+
+  it("CONFIG_PATH finds legacy config in OPENCLAW_HOME when basename is a state dirname", async () => {
+    await withTempDir({ prefix: "openclaw-nesting-" }, async (root) => {
+      const homeDir = path.join(root, ".clawdbot");
+      await fs.mkdir(homeDir, { recursive: true });
+      const legacyConfig = path.join(homeDir, "clawdbot.json");
+      await fs.writeFile(legacyConfig, "{}", "utf-8");
+
+      const env = { OPENCLAW_HOME: homeDir } as NodeJS.ProcessEnv;
+      const resolved = resolveConfigPathCandidate(env);
+
+      expect(resolved).toBe(legacyConfig);
+    });
+  });
+
+  it("config path and state dir are consistent when OPENCLAW_HOME is a state dir", async () => {
+    await withTempDir({ prefix: "openclaw-nesting-" }, async (root) => {
+      const homeDir = path.join(root, ".clawdbot");
+      await fs.mkdir(homeDir, { recursive: true });
+      await fs.writeFile(path.join(homeDir, "clawdbot.json"), "{}", "utf-8");
+
+      const env = { OPENCLAW_HOME: homeDir } as NodeJS.ProcessEnv;
+      const stateDir = resolveStateDir(env);
+      const configPath = resolveConfigPathCandidate(env);
+
+      // Both should resolve within the same directory
+      expect(path.dirname(configPath)).toBe(stateDir);
+    });
+  });
+
+  it("skips flat candidates when nested state dir exists under OPENCLAW_HOME", async () => {
+    await withTempDir({ prefix: "openclaw-nesting-" }, async (root) => {
+      const homeDir = path.join(root, ".clawdbot");
+      const nestedDir = path.join(homeDir, ".openclaw");
+      await fs.mkdir(nestedDir, { recursive: true });
+
+      const env = { OPENCLAW_HOME: homeDir } as NodeJS.ProcessEnv;
+      const candidates = resolveDefaultConfigCandidates(env);
+
+      // Nested config candidates should be present
+      expect(candidates).toContain(path.join(nestedDir, "openclaw.json"));
+
+      // Flat OPENCLAW_HOME candidates must NOT appear when a nested dir exists
+      expect(candidates).not.toContain(path.join(homeDir, "openclaw.json"));
+      expect(candidates).not.toContain(path.join(homeDir, "clawdbot.json"));
     });
   });
 });

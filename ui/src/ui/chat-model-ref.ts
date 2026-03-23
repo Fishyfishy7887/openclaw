@@ -69,7 +69,22 @@ export function resolveServerChatModelValue(
   if (typeof model !== "string") {
     return "";
   }
-  return buildQualifiedChatModelValue(model, provider);
+  const trimmed = model.trim();
+  if (!trimmed) {
+    return "";
+  }
+  const trimmedProvider = provider?.trim();
+  if (!trimmedProvider) {
+    return trimmed;
+  }
+  // Server-split data: model may contain "/" as part of the model ID (e.g.,
+  // "moonshotai/Kimi-K2.5" from Together, "anthropic/claude-haiku-4.5" from
+  // OpenRouter). Only skip qualification when the model already starts with
+  // the given provider prefix to avoid double-qualifying.
+  if (trimmed.startsWith(trimmedProvider + "/")) {
+    return trimmed;
+  }
+  return `${trimmedProvider}/${trimmed}`;
 }
 
 export function formatChatModelDisplay(value: string): string {
